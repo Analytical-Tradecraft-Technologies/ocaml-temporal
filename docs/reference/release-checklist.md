@@ -106,8 +106,13 @@ limits) in the tracking issue for the release before pushing the tag.
       `make verify OCAML_VERSION=<series>`. Promote it in the same PR: move
       it into `COMPILERS` in `scripts/ci-matrix.py` (so it gates PRs and
       releases), set `NEXT_SERIES` to the following series with its pinned
-      `docker/ocaml-<series>` image and Dependabot entry, and record the
-      evidence in the release notes.
+      `docker/ocaml-<series>` image and Dependabot entry, move the musl lane
+      to the promoted series (the `ocaml/opam:alpine-*` tag in
+      `Dockerfile.musl`, `MUSL_OCAML_VERSION` in the `Makefile`, and its row
+      in `docs/dependencies.md`), and record the evidence in the release
+      notes. Dependabot does not make that musl move: it proposes the next
+      Alpine tag while that tag still holds a development compiler (#1380),
+      and once such a proposal is closed it is not offered again.
 - [ ] Merge the PR through the merge queue, so the PR and merge-group checks
       (including `release-preflight.yml`) pass on it.
 
