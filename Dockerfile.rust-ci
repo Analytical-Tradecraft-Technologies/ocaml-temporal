@@ -1,6 +1,6 @@
 # Match Dockerfile.dev's Rust toolchain and Debian 12 C-library baseline.
 # Native amd64/arm64 runners build this image without cross compilation.
-FROM rust:1.100-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+FROM rust:1.100-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86
 # rust/rust-toolchain.toml is the single Rust version pin, so this base image
 # only supplies rustup and Debian 12. Installing the pinned channel (a no-op
 # when the base already ships it) and removing any other toolchain means a
