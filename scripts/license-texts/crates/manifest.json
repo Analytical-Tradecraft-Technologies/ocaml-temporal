@@ -230,22 +230,22 @@
       "packages": [
         {
           "name": "tonic-prost",
-          "version": "0.14.9"
+          "version": "0.14.11"
         },
         {
           "name": "tonic-prost-build",
-          "version": "0.14.9"
+          "version": "0.14.11"
         }
       ],
       "license": "MIT",
       "files": [
         {
           "path": "tonic/LICENSE",
-          "upstream": "https://github.com/hyperium/tonic/blob/4c0f455c264fe2ec9f9ab5d0cc7fd2824d5daf70/LICENSE",
+          "upstream": "https://github.com/hyperium/tonic/blob/d993440cf0f035a86931e6f7dfaae35fbfe2eaa3/LICENSE",
           "sha256": "5c686e0f7978412b49187ae0e9f77e9b52eea9d8d2e6c0de8694b35817d873b1"
         }
       ],
-      "evidence": "Repository root LICENSE at the .cargo_vcs_info.json commit 4c0f455c264fe2ec9f9ab5d0cc7fd2824d5daf70 shared by both crates (paths tonic-prost and tonic-prost-build, neither of which holds a licence file)."
+      "evidence": "Repository root LICENSE at the .cargo_vcs_info.json commit d993440cf0f035a86931e6f7dfaae35fbfe2eaa3 shared by both crates (paths tonic-prost and tonic-prost-build, neither of which holds a licence file)."
     },
     {
       "packages": [
