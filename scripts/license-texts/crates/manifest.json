@@ -191,15 +191,15 @@
       "packages": [
         {
           "name": "r-efi",
-          "version": "6.0.0"
+          "version": "7.2.0"
         }
       ],
       "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
       "files": [
         {
-          "path": "r-efi-6.0.0/AUTHORS",
-          "upstream": "https://github.com/r-efi/r-efi/blob/7e1b0322d31d625f81a5656096330934f9cd835d/AUTHORS",
-          "sha256": "d027e91dbc9cdbb2f1190068e498bd6b61cff022b6a032b191021ba658d96111"
+          "path": "r-efi-7.2.0/AUTHORS",
+          "upstream": "https://github.com/r-efi/r-efi/blob/c0371abfefa6e779867c378f62f750747e320ca9/AUTHORS",
+          "sha256": "cfb1806058da831762bbfd08d2f44da0f4cba49339e0782d8985ed84d42de75e"
         }
       ],
       "evidence": "r-efi keeps its licence statement, MIT permission notice, and copyright holders in AUTHORS (repository root at the .cargo_vcs_info.json commit, also shipped in the crate); the repository has no LICENSE file. The MIT option is elected."
