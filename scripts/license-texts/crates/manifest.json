@@ -5,27 +5,27 @@
       "packages": [
         {
           "name": "jni",
-          "version": "0.22.4"
+          "version": "0.22.5"
         },
         {
           "name": "jni-macros",
-          "version": "0.22.4"
+          "version": "0.22.5"
         }
       ],
       "license": "MIT OR Apache-2.0",
       "files": [
         {
           "path": "jni-rs/LICENSE-APACHE",
-          "upstream": "https://github.com/jni-rs/jni-rs/blob/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-APACHE",
+          "upstream": "https://github.com/jni-rs/jni-rs/blob/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE",
           "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
         },
         {
           "path": "jni-rs/LICENSE-MIT",
-          "upstream": "https://github.com/jni-rs/jni-rs/blob/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-MIT",
+          "upstream": "https://github.com/jni-rs/jni-rs/blob/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT",
           "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960"
         }
       ],
-      "evidence": "Repository root licence files at the .cargo_vcs_info.json commits: jni 5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7 (crates/jni) and jni-macros 33045a124105c939d1e2cbdcb5a39e5d868ffa03 (crates/jni-macros); both files are byte-identical at the two commits."
+      "evidence": "Repository root licence files at the shared .cargo_vcs_info.json commit f396f5a9d21583e62df38d78bb66b705167bdde3 for crates/jni and crates/jni-macros."
     },
     {
       "packages": [
