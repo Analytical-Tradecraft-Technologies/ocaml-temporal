@@ -147,7 +147,7 @@ The checked-in package version is `0.1.0~rc.1` (Git tag `v0.1.0-rc.1`).
 See the [release workflow guide](docs/reference/release-preflight.md) for build
 coverage, prebuilt Rust/OCaml assets, and automated publication. To install the checkout into
 an existing OPAM switch, use OCaml 5.2 or newer, Dune 3.18 or newer, and Rust
-1.94 or newer, with the Protocol Buffers compiler (`protoc`) available, then
+1.95 or newer, with the Protocol Buffers compiler (`protoc`) available, then
 run:
 
 ```sh
@@ -163,7 +163,7 @@ dependencies and builds offline inside the sandbox; see
 The OPAM metadata depends on `conf-rust-2024` and `conf-protoc`, so dependency
 resolution checks that `cargo`, a compiler supporting Rust edition 2024, and
 `protoc` are available before Dune builds the private native bridge. Cargo
-still enforces the package's more specific Rust 1.94 minimum from
+still enforces the package's more specific Rust 1.95 minimum from
 `rust/Cargo.toml`. `opam install` builds with Dune's release profile, which
 compiles the private Rust bridge with Cargo's optimized release profile; a
 plain `dune build` of the checkout uses Cargo's faster-to-build, unoptimized
