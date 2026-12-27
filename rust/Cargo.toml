@@ -6,7 +6,9 @@ resolver = "2"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/Analytical-Tradecraft-Technologies/ocaml-temporal"
-rust-version = "1.94"
+# Temporal Core enables Tokio's parking_lot feature, whose 0.13 dependency
+# requires Rust 1.95 starting with Tokio 1.55.
+rust-version = "1.95"
 
 [workspace.dependencies]
 base64 = "0.23.0"
