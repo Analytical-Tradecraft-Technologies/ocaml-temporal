@@ -15,6 +15,13 @@ implementation when a later entry documents that work as complete. The
 records the current tested source, named assertions and successful CI job for
 the Temporal acceptance controllers.
 
+## 2026-12-28 Filtered workflow failures
+
+[Filtered forwarding](reference/workflow-failures.md#forwarding-a-failure)
+lets a workflow keep activity and child retry semantics with caller-selected
+diagnostics. Native translation tests check nested causes and payload
+ownership. Simulation tests check retry counts and heartbeat removal.
+
 ## 2026-12-28 Workflow cancellation propagation
 
 [`Workflow.set_cancellation_policy Workflow.Propagate`](reference/durable-operation-policies.md#workflow-cancellation)

@@ -751,6 +751,47 @@ let test_forward_failure_chain () =
         Temporal.Error.forward (Temporal.Error.forward error))
   in
   if preserved <> child then failwith "forwarding changed the child failure chain";
+  (* Neither forwarding again nor mutating a supplied replacement payload
+     can revive the original application or leak its diagnostics. *)
+  let filtered =
+    parent (fun error ->
+        let replacement = Temporal.Payload.{ metadata = []; data = Bytes.of_string "allowed" } in
+        let safe =
+          Temporal.Error.forward_filtered ~message:"unavailable"
+            ~error_type:"Public" ~details:[ replacement ] (Temporal.Error.forward error)
+        in
+        Bytes.set replacement.data 0 'X';
+        if Temporal.Error.message safe <> "unavailable"
+           || Temporal.Error.error_type safe <> Some "Public"
+        then failwith "unfiltered error view";
+        Temporal.Error.forward safe)
+  in
+  let expected : Protocol.failure =
+    { message = "unavailable"; source = "ocaml-temporal"; stack_trace = "";
+      encoded_attributes = None; cause = None;
+      info = Protocol.Application
+        { type_name = "Public"; non_retryable = false;
+          details = [ { metadata = []; data = Bytes.of_string "allowed" } ];
+          category = Protocol.Application_category_unspecified; next_retry_delay = None } }
+  in
+  let sanitized_activity =
+    { expected with message = "Activity task failed"; cause = Some expected;
+      info = Protocol.Activity
+        { scheduled_event_id = 12L; started_event_id = 19L; identity = "";
+          activity_type = "fetch"; activity_id = "fetch-1";
+          retry_state = Protocol.Maximum_attempts_reached } }
+  in
+  let sanitized_child =
+    { expected with message = "Child Workflow execution failed";
+      cause = Some sanitized_activity; info = child.info }
+  in
+  if filtered <> sanitized_child then failwith "unexpected filtered wrapper or cause";
+  (match parent (Temporal.Error.forward_filtered ~message:"offline") with
+  | { cause = Some { cause = Some
+        { info = Protocol.Application { type_name = "child_workflow"; details = []; _ };
+          message = "offline"; _ }; _ }; _ } -> ()
+  | _ -> failwith "default filter retained application details or type");
+  if parent Temporal.Error.forward <> child then failwith "filter mutated history";
   (match parent (fun error -> ignore (Temporal.Error.forward error); error) with
   | { source = "ocaml-temporal"; cause = None; encoded_attributes = None;
       info = Protocol.Application

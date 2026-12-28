@@ -133,6 +133,23 @@ val make :
     failures keep their usual encoding. *)
 val forward : t -> t
 
+(** [forward_filtered ~message error] keeps activity and child workflow
+    wrappers, including their operation types, IDs, namespace, event IDs and
+    retry states. Use it only when those identifiers may be disclosed.
+    Replaces diagnostic text, drops worker identity, encoded attributes,
+    stack traces and heartbeat payloads, and stops at the first non-wrapper
+    cause. Application failures keep their own retryability but use the
+    supplied [error_type] (defaulting to the category name) and [details]
+    (default empty). Timeout kinds and server retryability are preserved.
+    Other unsupported causes become a generic application failure.
+
+    The returned view has the replacement diagnostics. Applying {!forward}
+    to it cannot restore the originals. Like {!forward}, this has no effect
+    on local errors or cancelled operations. Filtering cannot alter events
+    already recorded by Temporal. *)
+val forward_filtered :
+  ?error_type:string -> ?details:Payload.t list -> message:string -> t -> t
+
 (** Returns all publicly inspectable fields of an error. Detail payloads are
     copied, so mutating bytes in the returned view cannot change the error or a
     later view. *)

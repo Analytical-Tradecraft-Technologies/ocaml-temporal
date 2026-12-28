@@ -141,6 +141,14 @@ checks whether [`Error.forward`](workflow-failures.md#forwarding-a-failure)
 selected the snapshot. In that case the adapter copies the failure,
 including each cause's severity and retry delay, directly into the command.
 
+With `Error.forward_filtered`, the adapter rebuilds the activity and child
+wrappers from operation identifiers, event IDs and retry states. It clears
+worker identities and substitutes fixed wrapper messages. The first
+application cause receives the replacement diagnostics, default severity
+and no delay. Timeout kinds and server retryability survive without any
+deeper cause. The adapter never copies stack traces, encoded attributes or
+heartbeat payloads into this command.
+
 ### Activity command defaults and options
 
 `Temporal.Activity.start` keeps its original two-argument form and also accepts
