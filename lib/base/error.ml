@@ -37,9 +37,12 @@ type origin =
     history event IDs. *)
 type received_failure = ..
 
-(** Only an explicit [forward] selects the retained failure. Reconstructing
+(** Only an explicit forwarding request selects the retained failure. Reconstructing
     an error with [make], even from a received view, starts fresh. *)
-type forwarding = Local | Received of received_failure | Forward of received_failure
+type forwarding =
+  | Local
+  | Received of received_failure
+  | Forward of received_failure * [ `Original | `Filtered ]
 
 (** The public facts and private provenance of one immutable error. *)
 type t = {
@@ -115,19 +118,8 @@ let with_failure failure error = { error with forwarding = Received failure }
 (** Selects the original failure for a terminal workflow failure only. *)
 let forward error =
   match error.forwarding with
-  | Received failure -> { error with forwarding = Forward failure }
+  | Received failure -> { error with forwarding = Forward (failure, `Original) }
   | Local | Forward _ -> error
-
-(** Exposes a selected snapshot only to the runtime that owns it. *)
-let forwarded_failure error =
-  match error.forwarding with
-  | Forward failure -> Some failure
-  | Local | Received _ -> None
-
-(** Returns a detached public view. Detail bytes stay mutable for application
-    decoders, so copy them before crossing the abstract error boundary rather
-    than allowing one inspection to mutate the retained error. *)
-let view { fields; _ } = { fields with details = List.map copy_detail fields.details }
 
 (** Converts a category to the lowercase name used in logs and metrics. *)
 let kind error =
@@ -143,6 +135,37 @@ let kind error =
   | `Timeout -> "timeout"
   | `Update -> "update"
   | `Workflow -> "workflow"
+
+(** Replace diagnostics immediately, including those visible to local callers.
+    The runtime needs the snapshot for wrapper IDs and independent retry states.
+    Calling [forward] later cannot undo filtering. *)
+let forward_filtered ?error_type ?(details = []) ~message error =
+  match error.forwarding with
+  | Local -> error
+  | Received failure | Forward (failure, _) ->
+      let error_type, details =
+        match error.origin with
+        | Some `Application ->
+            let name = Option.value (normalize_error_type error_type) ~default:(kind error) in
+            Some name, details
+        | _ -> None, []
+      in
+      let safe =
+        make ?error_type ~details ~category:error.fields.category
+          ~non_retryable:error.fields.non_retryable ?origin:error.origin ~message ()
+      in
+      { safe with forwarding = Forward (failure, `Filtered) }
+
+(** Exposes a selected snapshot only to the runtime that owns it. *)
+let forwarded_failure error =
+  match error.forwarding with
+  | Forward (failure, mode) -> Some (failure, mode)
+  | Local | Received _ -> None
+
+(** Returns a detached public view. Detail bytes stay mutable for application
+    decoders, so copy them before crossing the abstract error boundary rather
+    than allowing one inspection to mutate the retained error. *)
+let view { fields; _ } = { fields with details = List.map copy_detail fields.details }
 
 (** Provides the common field access and constructors used throughout the SDK. *)
 let message error = error.fields.message

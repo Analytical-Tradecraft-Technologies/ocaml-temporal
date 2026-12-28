@@ -233,6 +233,9 @@ let test_forwarded_child_timeout () =
   expect "forwarded child timeout"
     "child_workflow timeout=heartbeat non_retryable=true type=- heartbeats=[attempt-1]"
     (run T.Error.forward);
+  expect "filtered child timeout"
+    "child_workflow timeout=heartbeat non_retryable=true type=- heartbeats=[]"
+    (run (T.Error.forward_filtered ~message:"expired"));
   expect "default child timeout"
     "child_workflow timeout=none non_retryable=true type=activity heartbeats=[]"
     (run Fun.id)
@@ -278,7 +281,10 @@ let test_forwarded_child_retry () =
   expect "exhausted activity" "1,1" (run ~non_retryable:false Fun.id);
   expect "forwarded exhausted activity" "1,1,2,2" (run ~non_retryable:false T.Error.forward);
   expect "non-retryable activity" "1" (run ~non_retryable:true Fun.id);
-  expect "forwarded non-retryable activity" "1,2" (run ~non_retryable:true T.Error.forward)
+  expect "forwarded non-retryable activity" "1,2" (run ~non_retryable:true T.Error.forward);
+  let filter = T.Error.forward_filtered ~message:"offline" ~error_type:"Unavailable" in
+  expect "filtered exhausted activity" "1,1,2,2" (run ~non_retryable:false filter);
+  expect "filtered non-retryable activity" "1,2" (run ~non_retryable:true filter)
 
 (** An ordinary final failure now carries the [`Application] origin, as the
     native worker classifies an activity's application failure. *)

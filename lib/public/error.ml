@@ -62,6 +62,12 @@ let view error =
   }
 
 let forward = Temporal_base.Error.forward
+
+(** Snapshot only the replacement payloads chosen by the caller. *)
+let forward_filtered ?error_type ?details ~message error =
+  Temporal_base.Error.forward_filtered ?error_type
+    ?details:(Option.map (List.map base_detail) details) ~message error
+
 let kind = Temporal_base.Error.kind
 let message = Temporal_base.Error.message
 let error_type = Temporal_base.Error.error_type

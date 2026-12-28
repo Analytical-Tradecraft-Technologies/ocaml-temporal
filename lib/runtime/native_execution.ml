@@ -852,6 +852,49 @@ let protocol_failure path (error : Temporal_base.Error.t) =
         info = failure_info;
       }
 
+(** Rebuild only the structural wrappers. The replacement application
+    diagnostic goes on the first application cause, never on each nested
+    exception. The outer retry state and the leaf retry flag are independent.
+    Keep operation identifiers because clients use them to identify failures. *)
+let filtered_failure error received =
+  let* safe = protocol_failure "$.command.failure" error in
+  let rec rebuild (failure : Protocol.failure) =
+    (* If the chain ends here, keep the replacement message on this
+       wrapper without introducing an application cause. *)
+    let wrapper message info =
+      match failure.cause with
+      | None -> { safe with Protocol.info }
+      | Some cause -> { safe with Protocol.message; info; cause = Some (rebuild cause) }
+    in
+    match failure.info with
+    | Protocol.Activity activity ->
+        wrapper "Activity task failed"
+          (Protocol.Activity { activity with identity = "" })
+    | Protocol.Child_workflow _ ->
+        wrapper "Child Workflow execution failed" failure.info
+    | Protocol.Application original ->
+        (match safe.info with
+        | Protocol.Application replacement ->
+            { safe with info = Protocol.Application
+                { replacement with non_retryable = original.non_retryable } }
+        | _ -> safe)
+    | Protocol.Timeout_failure { timeout_type; _ } ->
+        { safe with info = Protocol.Timeout_failure
+            { timeout_type; last_heartbeat_details = [] } }
+    | Protocol.Server _ -> { safe with info = failure.info }
+    | Protocol.Canceled _ ->
+        { safe with info = Protocol.Canceled { identity = ""; details = [] } }
+    | Protocol.Terminated _ ->
+        { safe with info = Protocol.Terminated { identity = "" } }
+    | Protocol.Nexus_operation _ | Protocol.Absent ->
+        (* Match [failure_origin]: neither layer determines the cause.
+           Drop the wrapper (including any operation token), but preserve
+           the first meaningful cause and its independent retry flag. *)
+        (match failure.cause with Some cause -> rebuild cause | None -> safe)
+    | Protocol.Reset_workflow _ | Protocol.Nexus_handler _ -> safe
+  in
+  Ok (rebuild received)
+
 (** Converts an optional runtime retry policy at ["$.command.retry_policy"]
     for an activity, child, or continue-as-new command, rebuilding the exact
     protocol durations and checking the result with the protocol's strict
@@ -1282,7 +1325,8 @@ let command_to_protocol command =
          update and task failures still use [protocol_failure]. *)
       let* failure =
         match Temporal_base.Error.forwarded_failure error with
-        | Some (Native_failure failure) -> Ok (copy_failure failure)
+        | Some (Native_failure failure, `Original) -> Ok (copy_failure failure)
+        | Some (Native_failure failure, `Filtered) -> filtered_failure error failure
         | None | Some _ -> protocol_failure "$.command.failure" error
       in
       Ok (Protocol.Fail_workflow { failure })

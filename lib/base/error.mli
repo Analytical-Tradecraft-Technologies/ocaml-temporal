@@ -70,9 +70,14 @@ val with_failure : received_failure -> t -> t
     Errors made locally are unchanged. *)
 val forward : t -> t
 
-(** Returns the original failure only after [forward]. Its contents belong
-    to the error and must be copied before exposing mutable buffers. *)
-val forwarded_failure : t -> received_failure option
+(** Select the received wrappers but replace diagnostics in the local view
+    and when building the terminal workflow failure. *)
+val forward_filtered :
+  ?error_type:string -> ?details:Payload.t list -> message:string -> t -> t
+
+(** Only the adapter owning a snapshot may encode it. In filtered mode
+    rebuild the wrapper chain with the replacement diagnostic fields. *)
+val forwarded_failure : t -> (received_failure * [ `Original | `Filtered ]) option
 
 (** Returns all fields that application code may inspect. Detail payloads are
     copied, so mutating bytes in the returned view cannot change the error or a

@@ -376,7 +376,7 @@ type Error.received_failure += Simulated_wrapper
     failure even if its callback returned a forwarded error. *)
 let forwards_wrapper error =
   match Error.forwarded_failure error with
-  | Some Simulated_wrapper -> true
+  | Some (Simulated_wrapper, _) -> true
   | None | Some _ -> false
 
 (** Wraps [cause] as the activity or child-workflow failure a workflow

@@ -731,14 +731,14 @@ let test_forward_failure_chain () =
     Temporal.Workflow.remote ~name:"lookup" ~input:Temporal.Codec.unit ~output:Temporal.Codec.unit
   in
   (* Reuse the same history for each choice the parent can make. *)
-  let parent map_error =
+  let parent ?(failure = child) map_error =
     propagated_failure map_error
       ~invoke:(fun () -> Temporal.Child_workflow.execute ~id:"child-1" lookup ())
       ~resolve:(function
         | [ Protocol.Start_child_workflow { seq; _ } ] ->
             [ Protocol.Resolve_child_workflow_start
                 { seq; result = Protocol.Child_start_succeeded "child-run" };
-              Protocol.Resolve_child_workflow { seq; result = Protocol.Child_failed child } ]
+              Protocol.Resolve_child_workflow { seq; result = Protocol.Child_failed failure } ]
         | _ -> failwith "expected one child start")
   in
   let preserved =
@@ -751,6 +751,95 @@ let test_forward_failure_chain () =
         Temporal.Error.forward (Temporal.Error.forward error))
   in
   if preserved <> child then failwith "forwarding changed the child failure chain";
+  (* Neither forwarding again nor mutating a supplied replacement payload
+     can revive the original application or leak its diagnostics. *)
+  let filtered =
+    parent (fun error ->
+        let replacement = Temporal.Payload.{ metadata = []; data = Bytes.of_string "allowed" } in
+        let safe =
+          Temporal.Error.forward_filtered ~message:"unavailable"
+            ~error_type:"Public" ~details:[ replacement ] (Temporal.Error.forward error)
+        in
+        Bytes.set replacement.data 0 'X';
+        if Temporal.Error.message safe <> "unavailable"
+           || Temporal.Error.error_type safe <> Some "Public"
+        then failwith "unfiltered error view";
+        Temporal.Error.forward safe)
+  in
+  let expected : Protocol.failure =
+    { message = "unavailable"; source = "ocaml-temporal"; stack_trace = "";
+      encoded_attributes = None; cause = None;
+      info = Protocol.Application
+        { type_name = "Public"; non_retryable = false;
+          details = [ { metadata = []; data = Bytes.of_string "allowed" } ];
+          category = Protocol.Application_category_unspecified; next_retry_delay = None } }
+  in
+  let sanitized_activity =
+    { expected with message = "Activity task failed"; cause = Some expected;
+      info = Protocol.Activity
+        { scheduled_event_id = 12L; started_event_id = 19L; identity = "";
+          activity_type = "fetch"; activity_id = "fetch-1";
+          retry_state = Protocol.Maximum_attempts_reached } }
+  in
+  let sanitized_child =
+    { expected with message = "Child Workflow execution failed";
+      cause = Some sanitized_activity; info = child.info }
+  in
+  if filtered <> sanitized_child then failwith "unexpected filtered wrapper or cause";
+  (* A wrapper can itself be the last failure. Only that last wrapper
+     should carry the caller's diagnostic, with no invented cause. *)
+  let filtered_child =
+    parent ~failure:{ child with cause = None }
+      (Temporal.Error.forward_filtered ~message:"offline")
+  in
+  if filtered_child <> { sanitized_child with message = "offline"; cause = None }
+  then failwith "filter lost the diagnostic on a child without a cause";
+  let filtered_nested =
+    parent ~failure:{ child with cause = Some { activity with cause = None } }
+      (Temporal.Error.forward_filtered ~message:"offline")
+  in
+  let leaf = { sanitized_activity with message = "offline"; cause = None } in
+  if filtered_nested <> { sanitized_child with cause = Some leaf }
+  then failwith "filter lost the diagnostic on an activity without a cause";
+  (match parent (Temporal.Error.forward_filtered ~message:"offline") with
+  | { cause = Some { cause = Some
+        { info = Protocol.Application { type_name = "child_workflow"; details = []; _ };
+          message = "offline"; _ }; _ }; _ } -> ()
+  | _ -> failwith "default filter retained application details or type");
+  (* A layer without failure info must not replace the retryable leaf
+     with the outer activity's exhausted retry state. *)
+  let absent = { activity with info = Protocol.Absent } in
+  let failure = { child with cause = Some { activity with cause = Some absent } } in
+  (match parent ~failure (Temporal.Error.forward_filtered ~message:"offline") with
+  | { cause = Some { cause = Some
+        { info = Protocol.Application { non_retryable = false; _ }; _ }; _ }; _ } -> ()
+  | _ -> failwith "filter lost the retry flag behind an absent layer");
+  (* An operation token must not cross the boundary, but the public timeout
+     classification must agree with the filtered wire cause. *)
+  let timeout =
+    { application with info = Protocol.Timeout_failure
+        { timeout_type = Protocol.Timeout_heartbeat; last_heartbeat_details = [ detail ] } }
+  in
+  let nexus =
+    { application with cause = Some timeout; info = Protocol.Nexus_operation
+        { scheduled_event_id = 7L; endpoint = "warehouse"; service = "stock";
+          operation = "count"; operation_id = ""; operation_token = "private" } }
+  in
+  let failure = { child with cause = Some nexus } in
+  let filtered_timeout =
+    parent ~failure (fun error ->
+        let safe = Temporal.Error.forward_filtered ~message:"expired" error in
+        if Temporal.Error.origin safe <> Some (`Timeout `Heartbeat) then
+          failwith "filter changed the timeout origin";
+        safe)
+  in
+  let expected_timeout =
+    { expected with message = "expired"; info = Protocol.Timeout_failure
+        { timeout_type = Protocol.Timeout_heartbeat; last_heartbeat_details = [] } }
+  in
+  if filtered_timeout <> { sanitized_child with cause = Some expected_timeout } then
+    failwith "filter lost the timeout behind a Nexus operation";
+  if parent Temporal.Error.forward <> child then failwith "filter mutated history";
   (match parent (fun error -> ignore (Temporal.Error.forward error); error) with
   | { source = "ocaml-temporal"; cause = None; encoded_attributes = None;
       info = Protocol.Application

@@ -137,6 +137,25 @@ including the received application type even if `Error.error_type` escapes
 it for display. To disclose only selected information, return a fresh
 `Error.make` with a safe message and details.
 
+When the caller needs the retry behavior of the wrapper, use
+`Error.forward_filtered` with a message you control. For example,
+
+```ocaml
+let public_failure =
+  Temporal.Error.forward_filtered ~message:"Inventory lookup failed"
+    ~error_type:"InventoryUnavailable"
+```
+
+Apply this with `Result.map_error public_failure` at each forwarding boundary.
+The wrapper still identifies the operation, including its namespace, IDs
+and type names. Only use this option if those identifiers may be shared.
+It drops the upstream diagnostics and heartbeat data and stops at the first
+non-wrapper cause. For an application cause, the new type defaults to the
+operation category and details default to an empty list. The application
+retry flag survives independently of the wrapper's retry state. Filtering
+cannot remove data already recorded in history and leaves local errors
+unchanged. Calling `forward` again cannot undo the filter.
+
 ## Workflow retries
 
 Temporal evaluates workflow retries against the top-level failure.

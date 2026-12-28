@@ -470,6 +470,11 @@ let _error_make :
     unit -> T.Error.t =
   T.Error.make
 
+(** Both replacement fields are optional on received failures. *)
+let _error_forward_filtered :
+    ?error_type:string -> ?details:T.Payload.t list -> message:string ->
+    T.Error.t -> T.Error.t = T.Error.forward_filtered
+
 let _error_forward : T.Error.t -> T.Error.t = T.Error.forward
 let _error_origin : T.Error.t -> T.Error.origin option = T.Error.origin
 let _error_timeout_type : T.Error.t -> T.Error.timeout_type option =
