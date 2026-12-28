@@ -1721,7 +1721,7 @@ let test_propagate_waiting_child () =
 (** Start two children that wait for cancellation completion. In mixed runs
     a third child waits for request acceptance and an activity waits for
     completion. Each resolution arrives after the cancellation command batch. *)
-let cancel_siblings ?(mixed = false) ?(pending = []) ?(closing = false)
+let cancel_siblings ?(replaying = false) ?(mixed = false) ?(pending = []) ?(closing = false)
     ?(jobs = [ Activation.Cancel_workflow ]) policy =
   let execution =
     propagating_parent ~policy (fun () ->
@@ -1739,6 +1739,7 @@ let cancel_siblings ?(mixed = false) ?(pending = []) ?(closing = false)
         Future.await first)
   in
   let open Activation in
+  Execution.set_activation_is_replaying execution replaying;
   let starts = Execution.activate execution [ Start_workflow ] in
   expect "pending operations" (if mixed then 4 else 2) (List.length starts);
   let children = if mixed then [ 1L; 2L; 3L ] else [ 1L; 2L ] in
@@ -1892,6 +1893,29 @@ let test_child_failure_preserves_independent_waits () =
           Fail_workflow failure ]
         (Execution.activate run jobs))
     [ [ failed; Cancel_workflow ]; [ Cancel_workflow; failed ] ]
+
+(** Rebuild the cancellation state on replay, including the first child
+    failure. Live acknowledgements must finish the independent waits and
+    emit the same filtered failure as an uninterrupted execution. *)
+let test_grouped_failure_across_replay () =
+  let open Activation in
+  let failure message =
+    Temporal_base.Error.make ~category:`Child_workflow ~message ()
+  in
+  let safe = failure "safe" in
+  let policy = Temporal.Workflow.Propagate_until_child_failure (fun _ -> safe) in
+  List.iter
+    (fun replaying ->
+      let run = cancel_siblings ~replaying ~mixed:true policy in
+      let failed = Resolve_child_workflow { seq = 1L; result = Error (failure "private") } in
+      expect "group released with independent waits pending" []
+        (Execution.activate run [ failed ]);
+      Execution.set_activation_is_replaying run false;
+      expect "activity still outstanding" []
+        (Execution.activate run [ Resolve_child_workflow { seq = 3L; result = Ok (payload "done") } ]);
+      expect "retained filtered failure" [ Fail_workflow safe ]
+        (Execution.activate run [ Resolve_activity { seq = 4L; result = Ok (payload "done") } ]))
+    [ true; false ]
 
 (** The cancellation filter runs during job dispatch, outside the scheduler's
     exception handler. A defect must fail the task immediately, even with a
@@ -2991,6 +3015,7 @@ let () =
   test_propagate_until_child_failure ();
   test_cancel_during_group_start ();
   test_child_failure_preserves_independent_waits ();
+  test_grouped_failure_across_replay ();
   test_child_failure_filter_raises ();
   test_propagate_mixed_operations ~replaying:false;
   test_propagate_mixed_operations ~replaying:true;
