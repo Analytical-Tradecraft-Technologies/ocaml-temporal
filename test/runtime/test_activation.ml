@@ -1893,6 +1893,27 @@ let test_child_failure_preserves_independent_waits () =
         (Execution.activate run jobs))
     [ [ failed; Cancel_workflow ]; [ Cancel_workflow; failed ] ]
 
+(** The cancellation filter runs during job dispatch, outside the scheduler's
+    exception handler. A defect must fail the task immediately, even with a
+    sibling and independent operations still pending. *)
+let test_child_failure_filter_raises () =
+  let failure =
+    Temporal_base.Error.make ~category:`Child_workflow ~message:"child failed" ()
+  in
+  let failed = Activation.Resolve_child_workflow { seq = 1L; result = Error failure } in
+  List.iter
+    (fun (replaying, filter) ->
+      let policy = Temporal.Workflow.Propagate_until_child_failure filter in
+      let run = cancel_siblings ~mixed:true policy in
+      Execution.set_activation_is_replaying run replaying;
+      let error = require_task_failure run (Execution.activate run [ failed ]) in
+      expect "filter exception fails the task" "defect" (public_error_kind error);
+      expect "filter exception text stays private" "child failure filter raised"
+        (public_error_message error);
+      expect "filter restored the workflow binding" None (Workflow_context_store.current ()))
+    [ (false, (fun _ -> failwith "private diagnostic"));
+      (true, (fun error -> ignore (Temporal.Workflow.patched ~id:"forbidden"); error)) ]
+
 (** A mixed run exercises ordering across the two operation tables. Neither
     abandoned operations nor local work participates in the wait. A successful
     activity result must release its own wait without resuming the parent. *)
@@ -2970,6 +2991,7 @@ let () =
   test_propagate_until_child_failure ();
   test_cancel_during_group_start ();
   test_child_failure_preserves_independent_waits ();
+  test_child_failure_filter_raises ();
   test_propagate_mixed_operations ~replaying:false;
   test_propagate_mixed_operations ~replaying:true;
   test_propagate_after_handle_cancel ();

@@ -538,8 +538,10 @@ val resolve_local_activity_backoff :
   (unit, Temporal_base.Error.t) result
 
 (** Completes and removes the pending child workflow with this private
-    correlation sequence. During cancellation propagation this only releases
-    the wait. Unknown and repeated numbers are bridge defects, as
+    correlation sequence. Cancellation propagation settles the wait without
+    resuming the workflow. If the group failure filter raises, returns a
+    defect so the caller fails the task immediately.
+    Unknown and repeated numbers are bridge defects, as
     is a terminal result before the start acknowledgment, except for a
     [`Cancelled] error after the workflow requested cancellation: Core resolves
     a [Try_cancel] or [Abandon] child cancelled between start initiation and

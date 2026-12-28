@@ -283,6 +283,8 @@ suspend nor schedule work. For example, pass
 `Error.forward_filtered ~message:"child failed"` to retain wrapper and
 retry metadata while dropping upstream diagnostics.
 Activity waits and child request acknowledgements still have to settle.
+If the filter raises, the workflow task fails immediately. The task failure
+omits the exception text because it may contain upstream diagnostics.
 
 Group membership is determined on entry to the activation that requests
 cancellation. A child failure in the same activation counts even when

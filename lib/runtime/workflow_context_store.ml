@@ -1102,21 +1102,32 @@ let cancellation_outcome context =
 
 (** The usual resolution path validates and retires each operation. While
     cancelling, consume the result without decoding user payloads or waking
-    workflow code. Shutdown will discontinue the parked continuations. *)
+    workflow fibers. A filter exception must reach the task failure path
+    immediately, even if independent waits still prevent parent closure. *)
 let settle_operation context ~seq resolve result =
   match context.cancellation with
-  | Running _ -> resolve result
+  | Running _ ->
+      resolve result;
+      Ok ()
   | Requested drain | Draining drain ->
       let waiting = drain.waiting in
       (match Hashtbl.find_opt waiting seq, result with
       | Some (Child_group filter), Error error ->
-          if (Temporal_base.Error.view error).category <> `Cancelled then
-            drain.failure <-
-              Some (with_read_only_query context (fun () -> filter error));
           Hashtbl.filter_map_inplace
             (fun _ -> function Child_group _ -> None | Independent -> Some Independent)
-            waiting
-      | _ -> Hashtbl.remove waiting seq)
+            waiting;
+          if (Temporal_base.Error.view error).category = `Cancelled then Ok ()
+          else (
+            match with_read_only_query context (fun () -> filter error) with
+            | filtered ->
+                drain.failure <- Some filtered;
+                Ok ()
+            | exception _ ->
+                (* Exception text can contain the diagnostics being filtered. *)
+                Error (Temporal_base.Error.defect ~message:"child failure filter raised"))
+      | _ ->
+          Hashtbl.remove waiting seq;
+          Ok ())
 
 (** Removes the activity before invoking its resolver. If resolving triggers a
     repeated completion immediately, the repeated sequence is rejected instead
@@ -1130,8 +1141,7 @@ let resolve_activity context ~seq result =
   | Some state ->
       Hashtbl.remove context.activities seq;
       Hashtbl.remove context.local_activities seq;
-      settle_operation context ~seq state.resolve_activity_result result;
-      Ok ()
+      settle_operation context ~seq state.resolve_activity_result result
 
 (** Cancels a language-owned retry delay and settles the original operation.
     Core has already completed the preceding attempt, so there is no running
@@ -1624,8 +1634,7 @@ let resolve_child_workflow_start context ~seq result =
       | _, Error error ->
           Hashtbl.remove context.child_workflows seq;
           state.resolve_started (Error error);
-          settle_operation context ~seq state.resolve (Error error);
-          Ok ())
+          settle_operation context ~seq state.resolve (Error error))
 
 (** Completes the child future with Core's terminal result. A child normally
     needs a recorded start acknowledgment first. The one exception is a
@@ -1659,8 +1668,7 @@ let resolve_child_workflow context ~seq result =
           (match result with
           | Error error -> state.resolve_started (Error error)
           | Ok _ -> ());
-          settle_operation context ~seq state.resolve result;
-          Ok ()
+          settle_operation context ~seq state.resolve result
       | None ->
           Error
             (bridge_error
@@ -1669,8 +1677,7 @@ let resolve_child_workflow context ~seq result =
                   seq))
       | Some _ ->
           Hashtbl.remove context.child_workflows seq;
-          settle_operation context ~seq state.resolve result;
-          Ok ())
+          settle_operation context ~seq state.resolve result)
 
 (** Completes one external workflow operation and rejects duplicate or unknown
     sequence numbers as bridge defects instead of dropping a Core event. *)
