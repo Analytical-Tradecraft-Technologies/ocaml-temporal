@@ -265,8 +265,16 @@ In each round the coordinator creates one shared Core runtime and a reaper
 thread, then starts the worker threads. Each thread owns two graphs. One graph
 in three builds its own Core; the others attach to the shared runtime, which
 the coordinator frees or disposes at a seeded moment once every attach has
-finished. Each graph then runs a seeded number of operations chosen from its
-modelled state:
+finished. Before the generated operations, every participant uses its first
+graph for a bounded async cancellation sequence: poll until the double
+issues a cancellable token, hand it off, await an async heartbeat that actually
+returns `cancel_requested`, then await its cancelled completion. Other
+participants run concurrently. This sequence shares a 30-second deadline and
+uses the same call, token, heartbeat, cleanup, and coverage ledgers as the
+random phase. It prevents Windows scheduling from skipping the mandatory
+cancellation observation by releasing the call or graph first; no coverage
+assertion is removed. Each graph then runs a seeded number of operations
+chosen from its modelled state:
 
 | Area | Operations |
 | --- | --- |

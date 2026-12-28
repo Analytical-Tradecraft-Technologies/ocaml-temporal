@@ -545,6 +545,96 @@ impl LiveState {
         Ok(())
     }
 
+    /// Exercises async cancellation before generated operations may release
+    /// calls or graphs. The seed controls operations, not RPC scheduling, so
+    /// the random phase alone cannot guarantee observing this outcome.
+    /// Every thread uses its own first graph; other threads still run
+    /// concurrently. All polls and awaits share one bounded setup deadline.
+    fn exercise_async_cancellation(&mut self) -> LiveStep {
+        let graph = 0;
+        let deadline = Instant::now() + CALL_SETTLE;
+        self.connect(graph)?;
+        self.worker_start(graph)?;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(
+                    "async cancellation setup did not obtain a cancellable lease".to_owned(),
+                );
+            }
+            self.wait_poll(graph)?;
+            let Some(lease) = &self.worker(graph).lease else {
+                continue;
+            };
+            if cancels_on_heartbeat(&lease.token) {
+                break;
+            }
+            self.complete(graph)?;
+        }
+        self.hand_off(graph)?;
+        let pooled = self.async_tokens.last().expect("handed-off token");
+        let token = pooled.token.clone();
+        let text = pooled.text.clone();
+        let Some((owner, call)) = self.submit(
+            graph,
+            "submit_async_heartbeat",
+            CALL_ASYNC_HEARTBEAT,
+            async_heartbeat_document(&text),
+            &[STATUS_OK],
+        )?
+        else {
+            return Err("async cancellation heartbeat was not submitted".to_owned());
+        };
+        *self.report.heartbeats.entry(token.clone()).or_default() += 1;
+        self.calls.push(PendingCall {
+            owner,
+            call,
+            graph,
+            kind: CallKind::AsyncHeartbeat(token.clone()),
+            state: CallState::Live,
+        });
+        let index = self.calls.len() - 1;
+        while !self.await_call(index, 100)? {
+            if Instant::now() >= deadline {
+                return Err("async cancellation heartbeat did not settle".to_owned());
+            }
+        }
+        // Check the actual reply, rather than inferring cancellation from
+        // the token or recording coverage without observing it.
+        if !self
+            .async_tokens
+            .last()
+            .is_some_and(|pooled| pooled.cancel_requested)
+        {
+            return Err("async cancellation heartbeat did not report cancel_requested".to_owned());
+        }
+        let document = format!(r#"{{"task_token":"{text}","result":{CANCELLED_RESULT}}}"#);
+        let Some((owner, call)) = self.submit(
+            graph,
+            "submit_async_completion",
+            CALL_ASYNC_COMPLETION,
+            document.into_bytes(),
+            &[STATUS_OK],
+        )?
+        else {
+            return Err("async cancellation completion was not submitted".to_owned());
+        };
+        self.async_tokens.pop();
+        self.calls.push(PendingCall {
+            owner,
+            call,
+            graph,
+            kind: CallKind::AsyncCompletion(token),
+            state: CallState::Live,
+        });
+        let index = self.calls.len() - 1;
+        while !self.await_call(index, 100)? {
+            if Instant::now() >= deadline {
+                return Err("async cancellation completion did not settle".to_owned());
+            }
+        }
+        Ok(())
+    }
+
     /// Runs seeded operations on random graphs until every graph has been
     /// released, interleaving awaits and releases of submitted calls.
     fn run(&mut self, rng: &mut Rng, reaper: &mpsc::Sender<ReaperJob>) -> LiveStep {
@@ -1292,8 +1382,9 @@ impl LiveState {
     }
 }
 
-/// Body of one worker thread: attach, report `Attached`, run, release, and
-/// settle every call. A failure still releases what the thread owns.
+/// Body of one worker thread: attach, report `Attached`, exercise async
+/// cancellation, run generated operations, release, and settle every call.
+/// A failure still releases what the thread owns.
 fn live_thread(context: LiveThread) -> LiveReport {
     let LiveThread {
         index,
@@ -1318,7 +1409,9 @@ fn live_thread(context: LiveThread) -> LiveReport {
     };
     let setup = state.create_graphs(&mut rng, shared, steps);
     let _ = events.send(LiveEvent::Attached(index));
-    let mut outcome = setup.and_then(|()| state.run(&mut rng, &reaper));
+    let mut outcome = setup
+        .and_then(|()| state.exercise_async_cancellation())
+        .and_then(|()| state.run(&mut rng, &reaper));
     // Drop this thread's sender before settling, so the reaper finishes as
     // soon as every thread is done handing graphs over.
     drop(reaper);
