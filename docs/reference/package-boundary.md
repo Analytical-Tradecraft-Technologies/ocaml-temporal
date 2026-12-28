@@ -85,15 +85,19 @@ the C header or Rust source. No public type exposes a Rust handle, protobuf,
 JSON bridge record, mailbox, supervisor state, or an implementation-library
 record. `Payload.t` is intentionally a public record containing codec metadata
 and data bytes, so application codecs can construct and inspect payloads
-without a private CMI. `Duration.t`, `Error.t`, `Codec.t`, `Workflow.t`, and
+without a private CMI. `Duration.t`, `Codec.t`, `Workflow.t`, and
 `Activity.t` are abstract in the installed `Temporal` signature. Worker
 adapters use the documented `name`, `input`, `output`, and `implementation`
 accessors; they do not rely on record layout.
 
-Six public types deliberately keep a type equality with a package-private
+Seven public types deliberately keep a type equality with a package-private
 library so private runtime adapters can pass SDK-owned values through the
 facade without unsafe casts:
 
+- `Error.t` equals `Temporal_base.Error.t`. This lets an error carry a private
+  snapshot of a received failure through workflow code for
+  [`Error.forward`](workflow-failures.md#forwarding-a-failure). Applications
+  can inspect its public view but cannot construct or edit the snapshot.
 - `Future.t` equals `Temporal_sdk_kernel.Future.t`, an alias of the generic
   `temporal_future_kernel` future;
 - `Runtime.t` equals `Temporal_sdk_kernel.Shared_runtime.t`, the shared
@@ -107,14 +111,13 @@ facade without unsafe casts:
 - `Activity.Cancellation.reason` re-exports the variant
   `Temporal_base.Activity_context.cancel_reason`, constructors included.
 
-The first five target types are abstract in their private interfaces. The
-public `Temporal` root does not re-export those modules, and neither
-`Future.mli`, `Runtime.mli` nor `Activity.mli` exposes a constructor or record
-field for them, so an application cannot build one directly; `Runtime.t`
-values come only from `Runtime.create`. `Activity.Cancellation.reason` is the
-exception: its constructors are public so activity code can match on why it
-was cancelled, and the equality only lets the private activity runtime report
-a reason without a conversion. `Future.mli` also exposes no callback or
+The first six target types are abstract in their private interfaces. The
+public `Temporal` root does not re-export those modules or expose the
+representation of those types. Applications can build their own errors
+with `Error.make`. `Runtime.t` values come only from `Runtime.create`.
+`Activity.Cancellation.reason` has public constructors so activity code
+can match on why it was cancelled. The equality lets the private activity
+runtime report a reason without a conversion. `Future.mli` exposes no callback or
 scheduler lifecycle operation. `Activity.mli` deliberately exposes the
 supported activity operations on values the SDK supplies: the context
 operations, `Async_context.handle`, and the `Async_handle` completion,

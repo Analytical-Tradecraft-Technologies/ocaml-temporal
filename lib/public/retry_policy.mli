@@ -30,8 +30,10 @@
     - [non_retryable_error_types] lists application error types that stop
       retries; Temporal matches them against the failure type set by
       [Error.make ~error_type] (or the category name, {!Error.kind}, for an
-      untyped error). Each name must be non-empty, valid UTF-8, free of NUL,
-      and at most 65,536 bytes.
+      untyped error). Only the outer failure is matched. An application
+      type inside an activity or child wrapper preserved by {!Error.forward}
+      does not stop workflow retries. Each name must be non-empty, valid
+      UTF-8, free of NUL, and at most 65,536 bytes.
 
     The constructor returns a typed defect instead of raising so callers can
     validate policy configuration while assembling a workflow definition. *)

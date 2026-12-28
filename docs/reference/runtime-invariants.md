@@ -255,6 +255,12 @@ and bridge, read the [documentation guide](../README.md) first.
   Omission preserves existing server defaults and default command bytes. Parent
   closure and explicit child cancellation remain separate policy choices.
 - Activities, child workflows, and timers share one monotonic command sequence.
+- [Workflow cancellation propagation](durable-operation-policies.md#workflow-cancellation)
+  uses this sequence across pending remote activities and children after
+  applying resolutions from the same activation. Sharing the cancellation
+  state with handles and scopes prevents duplicate commands. The runtime
+  keeps processing resolutions without running workflow fibers until every
+  required wait settles, then emits `Cancel_workflow_execution` last.
 - A terminated child resolves its pending future with a typed child-workflow
   error, including the termination cause and identity in its diagnostic. The
   parent can recover and schedule further work without rejecting its activation

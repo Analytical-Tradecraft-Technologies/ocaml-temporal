@@ -335,6 +335,7 @@ command, or suspend, before it changes anything:
 
 | Operation in a query handler or validator | Result |
 | --- | --- |
+| `Workflow.set_cancellation_policy` | Typed defect. The run keeps its current policy. |
 | `Workflow_context.Local.set`, `Workflow.random_int`, `random_float`, `random_bytes`, `uuid4` | Typed defect; the value and the random stream are unchanged |
 | `Workflow.start_sleep` and `sleep` (scoped or not, zero duration included), `Activity.start`/`start_handle`/`start_local`, `Child_workflow.start`/`start_handle`, `Workflow.signal_external_workflow`, `Workflow.cancel_external_workflow` | Ready future or handle holding a typed defect; no command and no sequence number |
 | `Activity.cancel`, `Child_workflow.cancel` of a pending operation, `Scope.create`, `Scope.cancel`, `Scope.on_cancel`, `Scope.await`, `Condition.wait_until` | Typed defect; nothing is cancelled, created, or waited on |
@@ -502,8 +503,15 @@ a run that a corrected worker could still complete.
 
 ### Handler races with completion and cancellation
 
-The SDK does not wait for unfinished handlers, and workflow cancellation is
-immediate (cooperative cleanup is [#514]). The deterministic race matrix in
+The SDK does not wait for unfinished handlers. With
+[`Workflow.Propagate`](durable-operation-policies.md#workflow-cancellation),
+the run can stay open for operation cancellations. From the activation
+that delivers cancellation, the runtime ignores signals, rejects incoming
+updates with a `Cancelled` error and continues to serve read-only queries.
+Suspended handlers cannot resume to run cleanup ([#514]).
+
+The following cancellation rows describe the default
+`Workflow.Immediate` policy. The deterministic race matrix in
 [`test/runtime/test_race_matrix.ml`](../../test/runtime/test_race_matrix.ml)
 feeds scripted Core activations to the workflow runtime and pins these
 outcomes. "Same activation" means Core delivered the jobs in one workflow

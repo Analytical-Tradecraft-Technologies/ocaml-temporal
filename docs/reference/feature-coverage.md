@@ -85,10 +85,12 @@ See [runtime invariants](runtime-invariants.md), [Core ownership](core-bridge.md
 - Concurrency/load/resource qualification and operational guidance. Shutdown
   is bounded (#495), but abandoned callbacks keep running until the process
   exits.
-- Cooperative workflow cancellation and durable cleanup (#514). A
-  cancellation request closes the run as cancelled in the activation that
-  delivers it; workflow code cannot observe it or run cleanup first. The
-  proposed [v1 support policy](v1-support-policy.md) excludes it from MVP v1.
+- Cooperative workflow cancellation and durable cleanup (#514). The audited
+  revision closes the run in the activation that delivers cancellation.
+  Subsequent [opt-in propagation](durable-operation-policies.md#workflow-cancellation)
+  can delay closure for remote activities and children. Workflow code still
+  cannot run cleanup first, which remains outside the proposed
+  [v1 scope](v1-support-policy.md).
 - Schedules, Nexus, interceptors, workflow side effects, workflow-level
   priority/fairness and remaining Temporal parity work.
 - A release support/compatibility decision, artifact publication/provenance,

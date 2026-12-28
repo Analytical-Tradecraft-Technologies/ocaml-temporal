@@ -68,6 +68,40 @@ val output : ('input, 'output) t -> 'output Codec.t
 val implementation :
   ('input, 'output) t -> ('input, 'output) implementation option
 
+(** How a run handles a cancellation request from Temporal. *)
+type cancellation_policy =
+  | Immediate
+      (** Close the run as cancelled in the requesting activation (default). *)
+  | Propagate
+      (** Request cancellation of outstanding remote activities and children
+          in schedule order before closing the run as cancelled. *)
+
+(** Selects the policy for this execution. Call this in workflow code before
+    starting work. The last selection before cancellation applies to all
+    outstanding operations, including those outside a scope. A request in the
+    initial activation closes the run before the workflow body starts.
+
+    [Propagate] skips [Abandon] operations. [Try_cancel] requests cancellation
+    without delaying closure. A child request may never reach the child if
+    the parent closes in the same workflow task. [Wait_cancellation_requested]
+    waits for Core to report acceptance of the child cancellation request.
+    [Wait_cancellation_completed] waits for the operation to finish. Any
+    terminal result releases the wait, including a child start failure.
+    Neither wait is shortened by an earlier handle or scope cancellation.
+    A non-cooperative operation can delay closure until its timeout.
+    Child parent-close policies still apply when the parent closes.
+
+    Workflow fibers do not resume during this wait. Incoming signals are
+    ignored, updates are rejected and queries remain available. Timers and
+    local activities receive no explicit cancellation command from this
+    policy. Neither policy runs user compensation code. Changing the policy
+    can change recorded commands, so use a replay-safe rollout such as
+    {!patched} for existing histories.
+
+    Returns a typed defect outside a workflow scheduler turn or in a
+    read-only callback. *)
+val set_cancellation_policy : cancellation_policy -> (unit, Error.t) result
+
 (** Starts a durable Temporal timer and returns immediately. Starting several
     timers before awaiting one emits them in call order. A zero duration returns
     a ready future without recording a timer. Outside workflow execution, and

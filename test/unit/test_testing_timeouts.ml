@@ -92,12 +92,12 @@ let probe name run =
   T.Workflow.define ~name ~input:T.Codec.unit ~output:T.Codec.string (fun () ->
       Ok (describe (run ())))
 
-(** Runs [workflow] in a fresh environment with [activities] and returns its
-    report and the virtual milliseconds that elapsed. *)
-let run_probe ~activities workflow =
+(** Runs [workflow] in a fresh environment with [activities] and optional
+    [children], returning its report and the virtual milliseconds elapsed. *)
+let run_probe ?(children = []) ~activities workflow =
   let environment =
     ok "create"
-      (T.Testing.create ~workflows:[ T.Testing.workflow workflow ] ~activities ())
+      (T.Testing.create ~workflows:(T.Testing.workflow workflow :: children) ~activities ())
   in
   Fun.protect
     ~finally:(fun () -> T.Testing.shutdown environment)
@@ -208,6 +208,77 @@ let test_heartbeat_timeout () =
     "activity timeout=heartbeat non_retryable=true type=- heartbeats=[attempt-1]"
     report;
   expect_ms "heartbeat deadline" 5_000L elapsed
+
+(** A forwarded timeout preserves the heartbeat and has no application type.
+    Ordinary child failure creates a new application failure instead. *)
+let test_forwarded_child_timeout () =
+  (* Exercise identical virtual histories with and without forwarding. *)
+  let run map_error =
+    let child =
+      T.Workflow.define ~name:"timed_child" ~input:T.Codec.unit
+        ~output:T.Codec.string (fun () ->
+          T.Activity.execute ~heartbeat_timeout:(seconds 5L)
+            ~start_to_close_timeout:(minutes 1L)
+            ~retry_policy:(retry_policy ~initial_ms:1_000L ~maximum_attempts:1 ())
+            slow ()
+          |> Result.map_error map_error)
+    in
+    let parent =
+      probe "timeout_parent" (fun () -> T.Child_workflow.execute ~id:"child" child ())
+    in
+    run_probe ~children:[ T.Testing.workflow child ]
+      ~activities:[ T.Testing.activity ~durations:[ seconds 30L ] slow ] parent
+    |> fst
+  in
+  expect "forwarded child timeout"
+    "child_workflow timeout=heartbeat non_retryable=true type=- heartbeats=[attempt-1]"
+    (run T.Error.forward);
+  expect "default child timeout"
+    "child_workflow timeout=none non_retryable=true type=activity heartbeats=[]"
+    (run Fun.id)
+
+(** The child's policy sees the outer activity wrapper when forwarded. Neither
+    the exhausted activity budget nor its nested application type then stops
+    the second child run. The activity records the child attempt it received,
+    so retries at either level are distinguishable without workflow mutation. *)
+let test_forwarded_child_retry () =
+  let policy = retry_policy ~initial_ms:1_000L ~maximum_attempts:2 in
+  let child_policy = policy ~non_retryable_error_types:[ "Unavailable" ] () in
+  (* An explicit non-retryable error ends each activity after its first attempt.
+     A retryable error instead consumes the two-attempt activity budget. *)
+  let run ~non_retryable map_error =
+    let runs = ref [] in
+    let activity =
+      T.Activity.define ~name:"unavailable" ~input:T.Codec.int ~output:T.Codec.string
+        (fun child_attempt ->
+          runs := child_attempt :: !runs;
+          Error (T.Error.make ~category:`Activity ~non_retryable
+                   ~error_type:"Unavailable" ~message:"unavailable" ()))
+    in
+    let child =
+      T.Workflow.define ~name:"retry_child" ~input:T.Codec.unit
+        ~output:T.Codec.string (fun () ->
+          let* info = T.Workflow.info () in
+          T.Activity.execute ~retry_policy:(policy ()) activity (T.Workflow.Info.attempt info)
+          |> Result.map_error map_error)
+    in
+    let parent =
+      probe "retry_parent" (fun () ->
+          T.Child_workflow.execute ~id:"child" ~retry_policy:child_policy child ())
+    in
+    let report, _ =
+      run_probe ~children:[ T.Testing.workflow child ]
+        ~activities:[ T.Testing.activity activity ] parent
+    in
+    expect "application type after child failure"
+      "child_workflow timeout=none non_retryable=true type=Unavailable heartbeats=[]"
+      report;
+    String.concat "," (List.rev_map string_of_int !runs)
+  in
+  expect "exhausted activity" "1,1" (run ~non_retryable:false Fun.id);
+  expect "forwarded exhausted activity" "1,1,2,2" (run ~non_retryable:false T.Error.forward);
+  expect "non-retryable activity" "1" (run ~non_retryable:true Fun.id);
+  expect "forwarded non-retryable activity" "1,2" (run ~non_retryable:true T.Error.forward)
 
 (** An ordinary final failure now carries the [`Application] origin, as the
     native worker classifies an activity's application failure. *)
@@ -382,6 +453,8 @@ let () =
   test_schedule_to_close_during_attempt ();
   test_schedule_to_close_during_backoff ();
   test_heartbeat_timeout ();
+  test_forwarded_child_timeout ();
+  test_forwarded_child_retry ();
   test_application_origin ();
   test_cancel_running_attempt ();
   test_wait_cancellation_completed ();

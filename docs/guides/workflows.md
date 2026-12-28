@@ -239,6 +239,12 @@ let greet_or_explain input =
       Ok ("The greeting could not be created: " ^ Temporal.Error.message error)
 ```
 
+If a caller needs the original cause chain, use
+[`Temporal.Error.forward`](../reference/workflow-failures.md#forwarding-a-failure)
+on the error from a failed activity or child workflow. This can expose
+sensitive details in workflow history and change which failures trigger
+a workflow retry.
+
 Exceptions are reserved for programmer defects and broken internal invariants.
 The worker boundary catches an unexpected exception and reports a structured
 failure; workflow code should not use exceptions as its ordinary branch or
@@ -818,20 +824,44 @@ selected durable operations. Starting an activity or child workflow with
 `~scope` registers a server-cancellation hook that runs exactly once when the
 scope is cancelled, using that operation's configured cancellation policy; a
 timer started with `Workflow.start_sleep ~scope` is cancelled the same way.
-Operations started without `~scope` are not implicitly cancelled; retain
+Cancelling a scope leaves operations started without it alone. Retain
 their handles when they must be controlled independently. Losing futures in
 `Future.race` remain ordinary observations unless the caller starts them with
 `~scope` inside `Scope.with_scope`, whose cleanup then cancels the losers.
 
-Scopes cancel work the workflow itself started. A cancellation of the
-workflow run (from `Client.cancel` or a parent) is different: the worker
-closes the run as cancelled in the activation that delivers the request, so
-workflow code cannot observe it or schedule and await cleanup first.
-Cooperative workflow cancellation with durable cleanup is excluded from the
-proposed MVP v1 scope ([#514](https://github.com/Analytical-Tradecraft-Technologies/ocaml-temporal/issues/514);
-see the [v1 support policy](../reference/v1-support-policy.md)). A workflow
-that must compensate should model the stop request as a signal or update and
-run its cleanup activities before returning normally.
+### Propagate a workflow cancellation request
+
+By default (`Workflow.Immediate`), a request from `Client.cancel` or a
+parent closes the run as cancelled in the activation that delivers it.
+To ask pending remote activities and child workflows to stop first, set
+`Workflow.Propagate` at the start of the workflow. It covers operations
+with and without a scope.
+
+```ocaml
+let summarize_until_cancelled document =
+  let open Temporal.Result_syntax in
+  let* () =
+    Temporal.Workflow.set_cancellation_policy Temporal.Workflow.Propagate
+  in
+  Temporal.Activity.execute
+    ~heartbeat_timeout:(Temporal.Duration.of_ms 10_000L)
+    ~schedule_to_close_timeout:(Temporal.Duration.of_ms 60_000L)
+    ~cancellation_type:Temporal.Activity.Wait_cancellation_completed
+    summarize document
+```
+
+Here the run stays open until the activity settles. A running activity
+must heartbeat to receive cancellation, so choose timeouts that bound the
+wait. The default `Try_cancel` requests cancellation without delaying
+closure. For children, that can close the parent before the server
+delivers the request. See [workflow cancellation policies](../reference/durable-operation-policies.md#workflow-cancellation)
+for the two child wait options, exclusions and replay guidance.
+
+Neither policy resumes workflow code to run cleanup. For compensation,
+model the stop request as a signal or update and run cleanup activities
+before returning normally. Cooperative workflow cleanup remains outside
+the proposed [v1 scope](../reference/v1-support-policy.md)
+([#514](https://github.com/Analytical-Tradecraft-Technologies/ocaml-temporal/issues/514)).
 
 ## 6. Child workflows: authoring versus native support
 

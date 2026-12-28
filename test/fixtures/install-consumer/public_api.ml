@@ -470,6 +470,7 @@ let _error_make :
     unit -> T.Error.t =
   T.Error.make
 
+let _error_forward : T.Error.t -> T.Error.t = T.Error.forward
 let _error_origin : T.Error.t -> T.Error.origin option = T.Error.origin
 let _error_timeout_type : T.Error.t -> T.Error.timeout_type option =
   T.Error.timeout_type
@@ -581,6 +582,15 @@ let _workflow_implementation :
     ('input, 'output) T.Workflow.t ->
     ('input, 'output) T.Workflow.implementation option =
   T.Workflow.implementation
+
+(** Both cancellation policies must be available to an installed consumer. *)
+let _workflow_cancellation_policies : T.Workflow.cancellation_policy list =
+  [ T.Workflow.Immediate; T.Workflow.Propagate ]
+
+(** Installing a policy reports misuse via the public error type. *)
+let _workflow_set_cancellation_policy :
+    T.Workflow.cancellation_policy -> (unit, T.Error.t) result =
+  T.Workflow.set_cancellation_policy
 
 let _workflow_start_sleep :
     ?scope:T.Scope.t -> T.Duration.t -> (unit, T.Error.t) T.Future.t =

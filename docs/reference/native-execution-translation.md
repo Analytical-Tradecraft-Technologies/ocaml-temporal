@@ -118,7 +118,7 @@ its discarded commands into an execution failure. See the
 | `Cancel_timer` | `Cancel_timer` | The sequence is range-checked. |
 | `Complete_workflow` with the canonical unit/null payload | `Complete_workflow { result = None }` | The nullable protocol result is preserved. |
 | `Complete_workflow` with another payload | `Complete_workflow { result = Some payload }` | Metadata must be valid UTF-8 in the current runtime payload type and body bytes are copied. |
-| `Fail_workflow` | `Fail_workflow` with an OCaml application or cancellation failure | Details are copied and the runtime category/retryability are retained. Recursive Core-only fields are represented in a bounded diagnostic until the runtime has a richer error type. |
+| `Fail_workflow` | `Fail_workflow` with an OCaml application or cancellation failure, or the received failure selected by `Error.forward` | By default the adapter copies details and retryability into a new failure. Forwarding keeps the received wrapper and its causes. |
 | `Continue_as_new` | `Continue_as_new` with the successor workflow type and the input argument list (empty for the canonical unit input, otherwise one copied payload) | This is terminal direct-style control flow. The scheduler stops the current workflow fiber after buffering the command, and the translator rejects invalid workflow identifiers or payload metadata before a completion is sent. |
 | `Set_patch_marker` | `Set_patch_marker` | The validated durable patch ID and explicit `deprecated` flag are preserved. `patched` emits `false`; `deprecate_patch` emits `true`. Same-mode repetitions are retained in order, while both language validators reject mixed modes for one ID before Core conversion. |
 | `Cancel_workflow_execution` | `Cancel_workflow_execution` | This is already an exact marker. |
@@ -132,13 +132,14 @@ This two-stage lifecycle mirrors Core's event order and prevents a started
 child from being mistaken for a completed child or a failed start from being
 left suspended indefinitely.
 
-Application severity and retry delay describe the received Core failure. The
-public `Error.t` exposes them in its bounded diagnostic, not as fields used to
-construct a new failure. If workflow code catches that error and deliberately
-fails the workflow with it, the new OCaml application failure has Core's
-default severity and no next retry delay; its diagnostic still describes the
-original failure. This follows the existing behavior for other Core-only
-recursive failure fields.
+For a failed activity or child result the adapter attaches an owned
+snapshot of the decoded failure to the runtime error. The snapshot holds
+no reference to an activation lease. The public diagnostic describes
+application severity and retry delay, but a new OCaml application failure
+uses Core's default severity and no next retry delay. Only `Fail_workflow`
+checks whether [`Error.forward`](workflow-failures.md#forwarding-a-failure)
+selected the snapshot. In that case the adapter copies the failure,
+including each cause's severity and retry delay, directly into the command.
 
 ### Activity command defaults and options
 

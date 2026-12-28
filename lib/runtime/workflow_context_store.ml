@@ -37,11 +37,29 @@ type activation_history = {
     Temporal_protocol.Workflow_protocol.suggest_continue_as_new_reason list;
 }
 
+(** Workflow cancellation is immediate unless the run explicitly opts in. *)
+type cancellation_policy = Immediate | Propagate
+
+(** [Requested] suppresses normal work while the activation's resolutions
+    retire operations. [Draining] tracks only sequences whose cancellation
+    policy requires a Core resolution, including previously cancelled work. *)
+type cancellation_state =
+  | Running of cancellation_policy
+  | Requested
+  | Draining of (int64, unit) Hashtbl.t
+
 (** Function saved for each pending activity. It receives the raw payload,
     decodes it to the activity's declared output type, and completes the future
     returned to workflow code. *)
 type activity_resolution =
   (Temporal_base.Codec.payload, Temporal_base.Error.t) result -> unit
+
+(** The remote cancellation flag is shared with both the handle and its
+    scope. Local activities have their own backoff and cancellation state. *)
+type activity_state = {
+  resolve_activity_result : activity_resolution;
+  remote_cancellation : (Activation.activity_cancellation_type * bool ref) option;
+}
 
 (** Language-owned retry phase of one local activity (#809). Core's backoff
     job and the backoff timer's firing are both applied during the activation
@@ -112,6 +130,7 @@ type child_workflow_state = {
   resolve : child_workflow_resolution;
   resolve_started : (string, Temporal_base.Error.t) result -> unit;
   mutable start_run_id : string option;
+  cancellation_type : Activation.child_workflow_cancellation_type;
   cancellation_requested : bool ref;
 }
 
@@ -203,7 +222,8 @@ type t = {
      continue taking the pre-patch branch for the lifetime of this run. *)
   patches : (string, patch_state) Hashtbl.t;
   mutable next_sequence : int64;
-  activities : (int64, activity_resolution) Hashtbl.t;
+  mutable cancellation : cancellation_state;
+  activities : (int64, activity_state) Hashtbl.t;
   local_activities : (int64, local_activity_state) Hashtbl.t;
   child_workflows : (int64, child_workflow_state) Hashtbl.t;
   external_workflows : (int64, external_workflow_state) Hashtbl.t;
@@ -320,6 +340,7 @@ let create ?(task_queue = "default") ?(namespace = "default")
         activation_history = empty_activation_history;
         patches = Hashtbl.create 8;
         next_sequence = 0L;
+        cancellation = Running Immediate;
         activities = Hashtbl.create 16;
         local_activities = Hashtbl.create 16;
         child_workflows = Hashtbl.create 16;
@@ -418,6 +439,25 @@ let check_writable context ~what =
            ("Temporal workflow " ^ what
           ^ " cannot be used in a read-only update validator or query handler"))
   else Ok ()
+
+(** Selects the replay-sensitive policy before any cancellation is delivered. *)
+let set_cancellation_policy context policy =
+  reject_in_read_only_callback context ~what:"cancellation policy";
+  context.cancellation <- Running policy
+
+(** Recognize cancellation before dispatching interactions in the same batch.
+    Core can deliver those before the cancel job. A repeated request must
+    never replace an existing set of pending resolutions. *)
+let prepare_cancellation context jobs =
+  match context.cancellation with
+  | Running Immediate -> false
+  | Running Propagate ->
+      let requested =
+        List.exists (function Activation.Cancel_workflow -> true | _ -> false) jobs
+      in
+      if requested then context.cancellation <- Requested;
+      requested
+  | Requested | Draining _ -> true
 
 (** Creates a key whose value, when set, is retained only in each execution's
     private context. Key creation is allowed outside workflow code so one
@@ -956,6 +996,62 @@ let continue_as_new ?memo ?(options = Activation.Continue_as_new_options.none)
 let bridge_error message =
   Temporal_base.Error.make ~non_retryable:true ~category:`Bridge ~message ()
 
+(** Snapshot the unresolved operations after the job pass. Both tables
+    share one monotonic sequence, so sorting across them reproduces schedule
+    order regardless of hash iteration. A prior handle or scope cancellation
+    suppresses the command but leaves any wait obligation intact. *)
+let propagate_cancellation context =
+  let activities =
+    Hashtbl.fold
+      (fun seq state pending ->
+        match state.remote_cancellation with
+        | None | Some (Activation.Abandon, _) -> pending
+        | Some (policy, requested) ->
+            (seq, requested, policy = Activation.Wait_cancellation_completed,
+             Activation.Request_cancel_activity { seq }) :: pending)
+      context.activities []
+  in
+  let operations =
+    Hashtbl.fold
+      (fun seq (state : child_workflow_state) pending ->
+        match state.cancellation_type with
+        | Activation.Child_abandon -> pending
+        | Child_try_cancel | Child_wait_cancellation_requested
+        | Child_wait_cancellation_completed ->
+            (seq, state.cancellation_requested,
+             state.cancellation_type <> Activation.Child_try_cancel,
+             Activation.Cancel_child_workflow
+               { seq; reason = "cancelled by workflow" }) :: pending)
+      context.child_workflows activities
+    |> List.sort (fun (a, _, _, _) (b, _, _, _) -> Int64.compare a b)
+  in
+  let waiting = Hashtbl.create 8 in
+  List.iter
+    (fun (seq, requested, wait, command) ->
+      if wait then Hashtbl.add waiting seq ();
+      if not !requested then (
+        requested := true;
+        emit context command))
+    operations;
+  context.cancellation <- Draining waiting;
+  Hashtbl.length waiting = 0
+
+(** Called instead of running fibers after each cancellation job pass. *)
+let cancellation_complete context =
+  match context.cancellation with
+  | Requested -> propagate_cancellation context
+  | Draining waiting -> Hashtbl.length waiting = 0
+  | Running _ -> false
+
+(** The usual resolution path validates and retires each operation. While
+    cancelling, consume the result without decoding user payloads or waking
+    workflow code. Shutdown will discontinue the parked continuations. *)
+let settle_operation context ~seq resolve result =
+  match context.cancellation with
+  | Running _ -> resolve result
+  | Requested -> ()
+  | Draining waiting -> Hashtbl.remove waiting seq
+
 (** Removes the activity before invoking its resolver. If resolving triggers a
     repeated completion immediately, the repeated sequence is rejected instead
     of completing the same future twice. *)
@@ -965,10 +1061,10 @@ let resolve_activity context ~seq result =
       Error
         (bridge_error
            (Printf.sprintf "unknown or duplicate activity sequence %Ld" seq))
-  | Some resolve ->
+  | Some state ->
       Hashtbl.remove context.activities seq;
       Hashtbl.remove context.local_activities seq;
-      resolve result;
+      settle_operation context ~seq state.resolve_activity_result result;
       Ok ()
 
 (** Cancels a language-owned retry delay and settles the original operation.
@@ -1001,28 +1097,33 @@ let schedule_activity context ~name ~input ?activity_id ?task_queue
     ?(cancellation_type = Activation.Try_cancel)
     ?(do_not_eagerly_execute = false) ?(local = false) ~decode () =
   let seq = allocate_sequence context in
-  (* These flags belong to the handle, not the pending table. Core removes an
-     activity entry before delivering its result, so the closure must retain
-     enough lifecycle state to recognize valid late cancellation retries. *)
+  (* The handle retains these flags after Core removes the activity entry,
+     so it can recognize valid late cancellation retries. The pending entry
+     shares the request flag for workflow-wide cancellation. *)
   let cancellation_requested = ref false in
   let terminal = ref false in
   let future, resolve = Scheduler.promise context.scheduler ~outside_error in
-  Hashtbl.add context.activities seq (fun result ->
-      terminal := true;
-      match result with
-      | Error error -> resolve (Error error)
-      | Ok payload ->
-          (* User/codec decoders must not escape job processing half-applied.
-             Contain unexpected exceptions as structured defects. *)
-          (match decode payload with
-          | result -> resolve result
-          | exception exn ->
-              resolve
-                (Error
-                   (Temporal_base.Error.defect
-                      ~message:
-                        ("activity result decoder raised: "
-                        ^ Printexc.to_string exn)))));
+  let resolve_activity_result result =
+    terminal := true;
+    match result with
+    | Error error -> resolve (Error error)
+    | Ok payload ->
+        (* User/codec decoders must not escape job processing half-applied.
+           Contain unexpected exceptions as structured defects. *)
+        (match decode payload with
+        | result -> resolve result
+        | exception exn ->
+            resolve
+              (Error
+                 (Temporal_base.Error.defect
+                    ~message:
+                      ("activity result decoder raised: "
+                      ^ Printexc.to_string exn))))
+  in
+  let remote_cancellation =
+    if local then None else Some (cancellation_type, cancellation_requested)
+  in
+  Hashtbl.add context.activities seq { resolve_activity_result; remote_cancellation };
   let activity_id =
     match activity_id with
     | Some value -> value
@@ -1209,6 +1310,7 @@ let start_child_workflow context ~id ~name ~input
                             ("child workflow result decoder raised: "
                             ^ Printexc.to_string exn)))));
       start_run_id = None;
+      cancellation_type;
       cancellation_requested;
     };
   emit context
@@ -1456,7 +1558,7 @@ let resolve_child_workflow_start context ~seq result =
       | _, Error error ->
           Hashtbl.remove context.child_workflows seq;
           state.resolve_started (Error error);
-          state.resolve (Error error);
+          settle_operation context ~seq state.resolve (Error error);
           Ok ())
 
 (** Completes the child future with Core's terminal result. A child normally
@@ -1491,7 +1593,7 @@ let resolve_child_workflow context ~seq result =
           (match result with
           | Error error -> state.resolve_started (Error error)
           | Ok _ -> ());
-          state.resolve result;
+          settle_operation context ~seq state.resolve result;
           Ok ()
       | None ->
           Error
@@ -1501,7 +1603,7 @@ let resolve_child_workflow context ~seq result =
                   seq))
       | Some _ ->
           Hashtbl.remove context.child_workflows seq;
-          state.resolve result;
+          settle_operation context ~seq state.resolve result;
           Ok ())
 
 (** Completes one external workflow operation and rejects duplicate or unknown
@@ -1566,6 +1668,9 @@ let shutdown context =
   context.sealed <- true;
   Condition_store.shutdown context.conditions;
   Scheduler.shutdown context.scheduler;
+  (match context.cancellation with
+  | Draining waiting -> Hashtbl.clear waiting
+  | Running _ | Requested -> ());
   Hashtbl.clear context.activities;
   Hashtbl.clear context.local_activities;
   Hashtbl.clear context.child_workflows;

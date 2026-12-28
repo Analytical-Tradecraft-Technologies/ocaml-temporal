@@ -32,7 +32,11 @@ for those rules.
 - `Temporal.Workflow` defines local or remote workflows. `start_sleep` creates
   a durable timer and returns a future; `sleep` is its wait-and-return
   convenience form. Both take `~scope` so cancelling a scope cancels its
-  pending timers. `Workflow.now ()` reads the activation timestamp supplied
+  pending timers. `set_cancellation_policy` selects how this run responds to
+  [workflow cancellation](durable-operation-policies.md#workflow-cancellation).
+  `Immediate` closes the run by default. `Propagate` applies the cancellation
+  types of pending remote activities and child workflows before closure.
+  `Workflow.now ()` reads the activation timestamp supplied
   by Temporal and never falls back to host wall-clock time. `random_int ~bound`
   makes a replay-safe pseudo-random choice from the execution-local stream.
   `current_deployment_version ()` reports the deployment and build identity
@@ -135,7 +139,8 @@ for those rules.
   failures. Use `Error.view`, `Error.kind`, and `Error.message` for stable
   inspection, and `Error.origin` (with `Error.timeout_type` and
   `Error.last_heartbeat_details`) to tell a received timeout, application,
-  or server failure apart ([workflow failures](workflow-failures.md)).
+  or server failure apart. Use [`Error.forward`](workflow-failures.md#forwarding-a-failure)
+  to fail the workflow with the cause chain received from an activity or child.
   Exceptions are for programmer defects or violated internal
   invariants, not normal Temporal outcomes.
 - `Temporal.Result_syntax` supplies ordinary `result` composition. It does

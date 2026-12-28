@@ -79,9 +79,10 @@
       error instead of being retried. In [`Retry] mode it is retried only
       when the test calls {!retry_workflow_tasks}, with no server backoff
       between attempts.
-    - Workflow cancellation and child cancellation follow the runtime's
-      immediate cancellation path; child cancellation types are not
-      distinguished.
+    - Workflow cancellation follows {!Workflow.set_cancellation_policy}.
+      When the runtime waits for child cancellation, the environment
+      reports the child's outcome, without a separate acknowledgement
+      for [Wait_cancellation_requested].
     - Nexus operations and visibility queries ([Client.list_visibility],
       [Client.count]) are not simulated: memo and search attributes are
       stored per run ({!memo}, {!search_attributes}) without being indexed,
@@ -308,6 +309,10 @@ type ('input, 'output) handle
       same, and the parent observes a [Child_workflow] failure with that
       origin. [task_timeout] is only reported by [Workflow.info].
     - [retry_policy] retries a failed or timed-out run as a server does.
+      If the workflow uses {!Error.forward}, the failed operation's retry
+      state and nested application type do not stop workflow retries.
+      A parent observes the forwarded origin and heartbeat details. The
+      simulator models these effects without constructing a wire failure.
 
     The timeouts are validated as {!Client.start} validates them. *)
 val start :
@@ -385,8 +390,9 @@ val update :
   'update_input ->
   ('update_output, Error.t) result
 
-(** Requests cancellation and runs the workflow until it is blocked again.
-    {!result} then reports the [Cancelled] outcome. *)
+(** Requests cancellation and runs the workflow until it closes or blocks.
+    With [Workflow.Propagate], {!result} can still be waiting for operations
+    to settle before reporting the [Cancelled] outcome. *)
 val cancel : ('input, 'output) handle -> (unit, Error.t) result
 
 (** Returns the workflow ID. *)

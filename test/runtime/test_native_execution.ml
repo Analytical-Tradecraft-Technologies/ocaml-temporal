@@ -41,14 +41,9 @@ let public_payload (payload : Temporal_base.Codec.payload) : Temporal.Payload.t 
     data = Bytes.copy payload.data;
   }
 
-(** Converts a public structured error for a private test definition, copying
-    every detail payload before it enters the low-level runtime. *)
-let base_error (error : Temporal.Error.t) : Temporal_base.Error.t =
-  let view = Temporal.Error.view error in
-  Temporal_base.Error.make ~non_retryable:view.non_retryable
-    ?error_type:view.error_type
-    ~details:(List.map base_payload view.details) ~category:view.category
-    ~message:view.message ()
+(** Retains the same opaque error as the worker adapter. Rebuilding it from
+    its public view would discard the original failure and forwarding choice. *)
+let base_error (error : Temporal.Error.t) : Temporal_base.Error.t = error
 
 (** Adapts a public codec to the private codec record expected by
     [Temporal_runtime.Execution]. Codec failures are translated to the same
@@ -372,14 +367,16 @@ let test_start_metadata_snapshot () =
   | _ -> failwith "detached metadata observation did not fail closed"
 
 (** Confirms that application details survive the common Temporal shape where an
-    activity failure wraps the application failure in [cause]. *)
+    activity failure wraps the application failure in [cause]. Forwarding must
+    own the failure separately from the inbound and outbound mutable buffers. *)
 let test_activity_failure_details_are_preserved () =
+  let attributes = protocol_payload "attributes" in
   let failure : Protocol.failure =
     {
       message = "activity wrapper";
       source = "core";
       stack_trace = "";
-      encoded_attributes = None;
+      encoded_attributes = Some attributes;
       cause =
         Some
           {
@@ -426,7 +423,29 @@ let test_activity_failure_details_are_preserved () =
       (* The application type nested under the activity wrapper is the one
          workflow code can branch on, not the wrapper's activity type. *)
       if view.error_type <> Some "mock_failure" then
-        failwith "wrapped activity application type was not preserved"
+        failwith "wrapped activity application type was not preserved";
+      Bytes.set attributes.data 0 'X';
+      let forwarded = Temporal.Error.forward error in
+      (* Each translation must produce fresh attributes from the snapshot. *)
+      let emitted_attributes () =
+        match unwrap "forward activity"
+                (Native_execution.command_to_protocol (Activation.Fail_workflow forwarded)) with
+        | Protocol.Fail_workflow { failure = { encoded_attributes = Some payload; _ } }
+          when Bytes.to_string payload.data = "attributes" -> payload.data
+        | _ -> failwith "forwarded failure lost or aliased its encoded attributes"
+      in
+      Bytes.set (emitted_attributes ()) 0 'Y';
+      ignore (emitted_attributes ());
+      (* Interactions can report the same error but must not relay the chain. *)
+      let query = Activation.Query_result { query_id = "query"; result = Error forwarded } in
+      let update = Activation.Update_response
+          { protocol_instance_id = "update"; response = `Rejected forwarded } in
+      (match unwrap "query failure" (Native_execution.command_to_protocol query),
+             unwrap "update failure" (Native_execution.command_to_protocol update) with
+      | Protocol.Query_result { result = Protocol.Query_failed failure; _ },
+        Protocol.Update_response { response = Protocol.Update_rejected rejection; _ }
+        when failure = rejection && failure.cause = None && failure.encoded_attributes = None -> ()
+      | _ -> failwith "query or update forwarded a terminal failure chain")
   | _ -> failwith "activity failure did not become a typed runtime error"
 
 (** Payload metadata values are arbitrary bytes in Temporal's protocol, and
@@ -623,6 +642,129 @@ let test_workflow_failure_application_type () =
   match untyped.info with
   | Protocol.Application { type_name = "workflow"; _ } -> ()
   | _ -> failwith "untyped workflow failure did not fall back to its category"
+
+(** Runs a public operation to suspension and returns the failure decoded from
+    the actual completion bytes. The result passes through [map_error] while
+    still in workflow code, before the terminal command is emitted. *)
+let propagated_failure ~invoke ~resolve map_error =
+  let name = "propagate_failure" in
+  let workflow =
+    Temporal.Workflow.define ~name ~input:Temporal.Codec.unit
+      ~output:Temporal.Codec.unit (fun () -> Result.map_error map_error (invoke ()))
+  in
+  let execution = Execution.start (base_workflow workflow) () in
+  let initial =
+    Protocol.Initialize_workflow
+      { workflow_id = name; workflow_type = name; arguments = [];
+        randomness_seed = "1"; attempt = 1; context = None }
+  in
+  let started =
+    unwrap "start operation" (Native_execution.activate execution (activation [ initial ]))
+  in
+  let jobs = resolve started.commands in
+  let inbound =
+    match Result.bind (Protocol.encode_activation (activation jobs)) Protocol.decode_activation with
+    | Ok value -> value
+    | Error _ -> failwith "failure activation did not round-trip"
+  in
+  let translated =
+    unwrap "translate failure" (Native_execution.translate_activation inbound)
+  in
+  let checked =
+    unwrap "propagate failure" (Native_execution.activate_translated execution translated)
+  in
+  Execution.shutdown execution;
+  let submitted = Temporal_protocol.Encoded_workflow_completion.to_string checked.encoded in
+  match Protocol.decode_completion submitted with
+  | Ok { commands = [ Protocol.Fail_workflow { failure } ]; task_failure = None; _ } ->
+      failure
+  | _ -> failwith "expected one terminal failure in the submitted completion"
+
+(** Pass an activity's failure through its workflow, then through the parent.
+    The wrappers have distinct retry states and the leaf is retryable even
+    though the activity has exhausted its attempts. Structural equality checks
+    every layer, including event IDs, stack traces and opaque payload bytes. *)
+let test_forward_failure_chain () =
+  let detail : Protocol.payload =
+    { metadata = [ ("encoding", Bytes.of_string "binary/plain");
+                   ("key", Bytes.of_string "\000\255") ];
+      data = Bytes.of_string "\255\000detail" }
+  in
+  let application : Protocol.failure =
+    { message = "unavailable"; source = "remote-sdk"; stack_trace = "lookup\nfetch";
+      encoded_attributes = Some (protocol_payload "\000attributes\255");
+      cause = None;
+      info = Protocol.Application
+        { type_name = "Unavailable"; non_retryable = false; details = [ detail ];
+          category = Protocol.Application_category_benign;
+          next_retry_delay = Some { seconds = 3L; nanoseconds = 17 } } }
+  in
+  let activity : Protocol.failure =
+    { message = "activity failed"; source = "core"; stack_trace = "";
+      encoded_attributes = None; cause = Some application;
+      info = Protocol.Activity
+        { scheduled_event_id = 12L; started_event_id = 19L; identity = "worker-2";
+          activity_type = "fetch"; activity_id = "fetch-1";
+          retry_state = Protocol.Maximum_attempts_reached } }
+  in
+  let fetch =
+    Temporal.Activity.remote ~name:"fetch" ~input:Temporal.Codec.unit ~output:Temporal.Codec.unit
+  in
+  let forwarded =
+    propagated_failure Temporal.Error.forward
+      ~invoke:(fun () -> Temporal.Activity.execute ~activity_id:"fetch-1" fetch ())
+      ~resolve:(function
+        | [ Protocol.Schedule_activity { seq; _ } ] ->
+            [ Protocol.Resolve_activity { seq; result = Protocol.Failed activity } ]
+        | _ -> failwith "expected one activity schedule")
+  in
+  if forwarded <> activity then failwith "forwarding changed the activity failure";
+  let child : Protocol.failure =
+    { message = "child failed"; source = "core"; stack_trace = "";
+      encoded_attributes = Some (protocol_payload "child attributes"); cause = Some forwarded;
+      info = Protocol.Child_workflow
+        { namespace = "orders"; workflow_id = "child-1"; run_id = "child-run";
+          workflow_type = "lookup"; initiated_event_id = 5L; started_event_id = 6L;
+          retry_state = Protocol.Retry_policy_not_set } }
+  in
+  let lookup =
+    Temporal.Workflow.remote ~name:"lookup" ~input:Temporal.Codec.unit ~output:Temporal.Codec.unit
+  in
+  (* Reuse the same history for each choice the parent can make. *)
+  let parent map_error =
+    propagated_failure map_error
+      ~invoke:(fun () -> Temporal.Child_workflow.execute ~id:"child-1" lookup ())
+      ~resolve:(function
+        | [ Protocol.Start_child_workflow { seq; _ } ] ->
+            [ Protocol.Resolve_child_workflow_start
+                { seq; result = Protocol.Child_start_succeeded "child-run" };
+              Protocol.Resolve_child_workflow { seq; result = Protocol.Child_failed child } ]
+        | _ -> failwith "expected one child start")
+  in
+  let preserved =
+    parent (fun error ->
+        (* Application code owns this view, including its mutable detail bytes. *)
+        let view = Temporal.Error.view error in
+        (match view.details with
+        | [ payload ] -> Bytes.set payload.data 0 'X'
+        | _ -> failwith "child error lost its detail");
+        Temporal.Error.forward (Temporal.Error.forward error))
+  in
+  if preserved <> child then failwith "forwarding changed the child failure chain";
+  (match parent (fun error -> ignore (Temporal.Error.forward error); error) with
+  | { source = "ocaml-temporal"; cause = None; encoded_attributes = None;
+      info = Protocol.Application
+        { type_name = "Unavailable"; non_retryable = true; details = [ payload ];
+          category = Protocol.Application_category_unspecified; next_retry_delay = None }; _ }
+    when payload = detail -> ()
+  | _ -> failwith "forward changed the default encoding of the original error");
+  match parent (fun _ ->
+      Temporal.Error.forward
+        (Temporal.Error.make ~category:`Workflow ~error_type:"Replacement" ~message:"local" ())) with
+  | { message = "local"; cause = None; encoded_attributes = None;
+      info = Protocol.Application
+        { type_name = "Replacement"; non_retryable = false; details = []; _ }; _ } -> ()
+  | _ -> failwith "forwarding a replacement revived the child failure"
 
 (** Confirms child start and terminal resolutions remain distinct jobs while
     sharing one Core sequence number. A repeated start or repeated terminal
@@ -2258,6 +2400,7 @@ let () =
   test_activity_failure_details_are_preserved ();
   test_child_failure_application_type ();
   test_workflow_failure_application_type ();
+  test_forward_failure_chain ();
   test_child_resolution_translation ();
   test_local_activity_backoff_translation ();
   test_signal_workflow_translation_and_activation ();

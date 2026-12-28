@@ -103,6 +103,21 @@ val query_read_owner_matches : int -> bool
     callback. Scoped command starts use this before allocating durable state. *)
 val in_owner_turn : t -> bool
 
+(** Response to a workflow cancellation job, local to this execution. *)
+type cancellation_policy = Immediate | Propagate
+
+(** Sets the run policy from a writable workflow turn. Defaults to [Immediate]. *)
+val set_cancellation_policy : t -> cancellation_policy -> unit
+
+(** Returns whether the current activation should process resolutions and
+    queries without running any workflow fibers. Recognizes a new cancellation
+    only under [Propagate], and preserves a cancellation already in progress. *)
+val prepare_cancellation : t -> Activation.job list -> bool
+
+(** After the job pass, sends pending cancellations once in schedule order.
+    Returns [true] when no operation requires another resolution from Core. *)
+val cancellation_complete : t -> bool
+
 (** Allocates a key for execution-local workflow state. The key itself may be
     retained by a workflow definition and its registered interaction handlers;
     values written through it never cross execution-context boundaries. *)
@@ -491,9 +506,10 @@ val start_timer :
   (unit, Temporal_base.Error.t) Future_store.t
   * (unit -> (unit, Temporal_base.Error.t) result)
 
-(** Supplies an activity result to the pending future with this sequence number
-    and then removes it. An unknown or repeated number returns a non-retryable
-    bridge error because Core and the OCaml runtime disagree about state. *)
+(** Retires an activity and supplies its result to the pending future.
+    During cancellation propagation this only releases the corresponding
+    wait, without decoding the payload. Unknown or repeated numbers return a
+    non-retryable bridge error. *)
 val resolve_activity :
   t ->
   seq:int64 ->
@@ -519,7 +535,8 @@ val resolve_local_activity_backoff :
   (unit, Temporal_base.Error.t) result
 
 (** Completes and removes the pending child workflow with this private
-    correlation sequence. Unknown and repeated numbers are bridge defects, as
+    correlation sequence. During cancellation propagation this only releases
+    the wait. Unknown and repeated numbers are bridge defects, as
     is a terminal result before the start acknowledgment, except for a
     [`Cancelled] error after the workflow requested cancellation: Core resolves
     a [Try_cancel] or [Abandon] child cancelled between start initiation and
@@ -540,7 +557,8 @@ val resolve_external_workflow :
 
 (** Records a child start acknowledgment. [Ok run_id] advances the pending
     child without resolving its result future; [Error] retires the child and
-    resolves that future with the typed start failure. *)
+    resolves that future with the typed start failure or releases a pending
+    workflow cancellation wait. *)
 val resolve_child_workflow_start :
   t ->
   seq:int64 ->

@@ -98,8 +98,9 @@ val start :
   ('input, 'output) t
 
 (** Applies every job in list order, runs workflow fibers until none can make
-    progress, and returns newly produced commands in their creation order. An
-    execution removed from the cache ignores later calls. *)
+    progress, and returns newly produced commands in their creation order.
+    During cancellation propagation, process resolutions and queries without
+    resuming workflow fibers. An evicted execution ignores later calls. *)
 val activate : ('input, 'output) t -> Activation.job list -> Activation.command list
 
 (** Installs the run's historical start snapshot before its first activation. *)

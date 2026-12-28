@@ -110,13 +110,10 @@ activity and pass the resulting value through a replay-safe workflow decision.
 
 ## Cancellation policy
 
-Cancellation policy controls how the parent operation's future is settled
-after its exact operation handle is cancelled. It is different from
-`Temporal.Scope.cancel`: a scope always stops local observation, and when the
-operation was started with `~scope`, it additionally runs that operation's
-server-cancellation hook. It is also different from
-`Temporal.Client.cancel`, which addresses an exact workflow/run from
-application code.
+An operation's `~cancellation_type` controls how its future settles when
+the workflow cancels it through a handle or scope. A separate
+[workflow policy](#workflow-cancellation) determines whether a request
+to cancel the run itself should reach pending operations.
 
 ### Activities
 
@@ -176,8 +173,8 @@ and oversized queues are rejected before input encoding or command allocation.
 server to leave an accepted child running when its parent closes. `Terminate`
 and `Request_cancel` select the other explicit policies; omission retains the
 server default. Parent-close policy is independent of `~cancellation_type`,
-which controls an explicit cancellation request made through a child handle or
-scope.
+which controls requests made through a child handle, scope or workflow
+cancellation propagation.
 
 ### Child timeouts and ID reuse
 
@@ -237,6 +234,48 @@ The deterministic runtime and bilateral bridge tests cover all three policies,
 queue validation, default compatibility, and lossless Core conversion. This
 coverage does not claim a live cross-queue server acceptance test.
 
+### Workflow cancellation
+
+Call `Temporal.Workflow.set_cancellation_policy` in workflow code before
+starting work. It returns `(unit, Temporal.Error.t) result`. Calling it
+outside a writable workflow turn, including in a query or update validator,
+returns a typed defect. Each run starts with `Workflow.Immediate`, which
+closes the run on cancellation without issuing per-operation requests.
+Cancellation in the initial activation can close the run before the
+workflow body starts.
+
+The last selection before cancellation applies to the whole run.
+`Workflow.Propagate` uses the `~cancellation_type` of each pending remote
+activity and child workflow, including operations started without a scope.
+Local activities and timers are excluded.
+
+| Cancellation type | Action before closing the run as cancelled |
+| --- | --- |
+| `Try_cancel` (default) | Request cancellation and continue without waiting. |
+| `Wait_cancellation_requested` (child only) | Request cancellation and wait for Core to report acceptance or the child to settle. |
+| `Wait_cancellation_completed` | Request cancellation and wait for Core to resolve the operation. |
+| `Abandon` | Skip the operation. The server still applies the child's parent-close policy when the run closes. |
+
+For children, `Try_cancel` is best effort. Closing the parent in the same
+workflow task can prevent the server from delivering the request. Choose
+`Wait_cancellation_requested` when delivery matters or
+`Wait_cancellation_completed` when the parent must wait for the child to
+finish. The [parent-close policy](#routing-and-parent-closure) still applies
+if the child is running when the parent closes.
+
+The runtime first applies resolutions from the same activation, then
+requests cancellation in scheduling order. An earlier request through a
+handle or scope counts toward the same wait and is never sent twice.
+Even if an operation finishes successfully while cancellation is pending,
+the run still closes as cancelled. A child start acknowledgement alone
+does not release either wait. `Temporal.Testing` reports the child's outcome
+for both wait policies because it has no separate request acknowledgement.
+
+The setter emits no command, but propagation changes the commands emitted
+on cancellation. Use a [patch](workflow-patching.md) when adopting it for
+workflows that must replay histories recorded under the old behavior.
+See the [workflow example](../guides/workflows.md#propagate-a-workflow-cancellation-request).
+
 ## Choosing the right mechanism
 
 These mechanisms affect different owners:
@@ -246,20 +285,18 @@ These mechanisms affect different owners:
 | Stop a workflow fiber from observing a future | `Temporal.Scope.await` after `Temporal.Scope.cancel` | Resolves the private scope signal; scoped activities and children also emit their registered cancellation command |
 | Stop or abandon one scheduled activity | Activity cancellation type plus `Activity.cancel` | Yes, according to the selected Core policy |
 | Stop or abandon one child workflow | Child cancellation type plus `Child_workflow.cancel` | Yes, according to the selected Core policy |
+| Forward a run cancellation to pending remote activities and children | `Workflow.set_cancellation_policy Workflow.Propagate` | The setter emits nothing. Cancellation triggers the requests above. |
 | Cancel an exact client execution | `Temporal.Client.cancel` | Yes, through the native client path |
 | Retry a failed activity or child according to history | `~retry_policy` | The command carries policy data; Core owns later attempts |
 
-Cancelling a scope only requests server-side cancellation for activities and
-children that were started with `~scope`; timers and unscoped operations are
-not implicitly cancelled. To cancel an operation independently of a scope,
-retain its activity or child handle and use its cancellation policy. If an
-application needs to cancel a running workflow from outside workflow
-execution, use the exact workflow/run handle through `Temporal.Client.cancel`.
+Cancelling a scope affects scoped waits and the activities, children and
+timers started with that scope. To cancel one activity or child independently,
+retain its handle and use its cancellation policy.
 
 ## Current boundary and evidence
 
-Policy values are copied across the OCaml/runtime/Rust boundary and validated
-before Core conversion. The retry coefficient is preserved by its exact IEEE
+Operation policy values are copied across the OCaml/runtime/Rust boundary
+and validated before Core conversion. The retry coefficient is preserved by its exact IEEE
 754 bit representation in the private protocol; application code never sees
 that wire detail. Activity policy construction and malformed-input handling
 are covered by [`test_activity_retry_policy.ml`](../../test/unit/test_activity_retry_policy.ml),
