@@ -64,6 +64,27 @@ let output definition = definition.output
     reference that can only be invoked as a child. *)
 let implementation definition = definition.implementation
 
+(** Per-run response to a cancellation request from Temporal. *)
+type cancellation_policy = Immediate | Propagate
+
+(** Only the running workflow may change the policy. A query or validator
+    must never change which cancellation commands will reach history. *)
+let set_cancellation_policy policy =
+  let module Context = Temporal_sdk_kernel.Workflow_context_store in
+  match Context.current () with
+  | Some context when Context.is_read_only context ->
+      Error_private.check_writable ~what:"cancellation policy"
+  | Some context when Context.in_owner_turn context ->
+      Context.set_cancellation_policy context
+        (match policy with
+        | Immediate -> Context.Immediate
+        | Propagate -> Context.Propagate);
+      Ok ()
+  | _ ->
+      Error
+        (Error.defect
+           ~message:"workflow cancellation policy requires a writable workflow scheduler turn")
+
 (** Verifies an optional structured-cancellation scope before a timer command
     is emitted. A cancelled scope yields its typed [`Cancelled] error without a
     command, matching scoped activity and child starts; a query may read the

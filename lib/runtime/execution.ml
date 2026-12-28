@@ -319,7 +319,15 @@ let emit_terminal execution command =
         in
         report ~src:Observability.Source.workflow Logs.Info ~tags
           "workflow completed"
-    | Fail_workflow _ | Cancel_workflow_execution
+    | Cancel_workflow_execution ->
+        let tags =
+          Observability.tags ~operation:"workflow_cancelled"
+            ~workflow_type:(workflow_type execution)
+            ~replaying:(replaying execution) ()
+        in
+        report ~src:Observability.Source.workflow Logs.Info ~tags
+          "workflow cancelled"
+    | Fail_workflow _
     | Schedule_activity _ | Schedule_local_activity _ | Start_child_workflow _
     | Request_cancel_activity _ | Request_cancel_local_activity _
     | Cancel_child_workflow _ | Signal_external_workflow _
@@ -522,7 +530,7 @@ let enqueue_workflow execution =
 (** Applies one activation job. Activity and timer sequence numbers locate the
     future created by the earlier command. Unknown or repeated numbers fail the
     workflow because ignoring them would make replay disagree with Core. *)
-let process_job execution = function
+let process_job execution ~cancelling = function
   | Activation.Start_workflow ->
       if execution.started then
         fail execution (bridge_error "workflow received duplicate start job")
@@ -627,6 +635,16 @@ let process_job execution = function
       in
       Workflow_context_store.emit execution.context
         (Activation.Query_result { query_id; result })
+  | Activation.Do_update { protocol_instance_id; _ } when cancelling ->
+      (* No new handler may run during the wait. Reject an incoming update
+         explicitly so its caller need not wait for this workflow to close. *)
+      let error =
+        Temporal_base.Error.make ~category:`Cancelled
+          ~message:"workflow cancellation in progress" ()
+      in
+      Workflow_context_store.emit execution.context
+        (Activation.Update_response
+           { protocol_instance_id; response = `Rejected error })
   | Activation.Do_update
       {
         id;
@@ -724,6 +742,7 @@ let process_job execution = function
                       emit (`Completed payload)
                     end
                 end)
+  | Activation.Signal_workflow _ when cancelling -> ()
   | Activation.Signal_workflow { signal_name; input; identity; headers } ->
       (* Signals are queued as scheduler work rather than dispatched inline.
          This preserves FIFO ordering with root and resolver continuations and
@@ -772,15 +791,8 @@ let process_job execution = function
       | Ok () -> ()
       | Error error -> fail execution error)
   | Cancel_workflow ->
-      if not execution.terminal then (
-        let tags =
-          Observability.tags ~operation:"workflow_cancelled"
-            ~workflow_type:(workflow_type execution)
-            ~replaying:(replaying execution) ()
-        in
-        report ~src:Observability.Source.workflow Logs.Info ~tags
-          "workflow cancellation requested");
-      emit_terminal execution Activation.Cancel_workflow_execution
+      if not cancelling then
+        emit_terminal execution Activation.Cancel_workflow_execution
   | Remove_from_cache ->
       execution.evicted <- true;
       let tags =
@@ -857,6 +869,10 @@ let activate execution jobs =
           [])
         else (
           let was_started = execution.started in
+          let cancelling =
+            not execution.terminal
+            && Workflow_context_store.prepare_cancellation execution.context jobs
+          in
           List.iter
             (fun job ->
               if not execution.evicted then
@@ -864,8 +880,8 @@ let activate execution jobs =
                 | Activation.Query_workflow _ | Remove_from_cache ->
                     (* Core can query a closed execution until it evicts it.
                        Neither path may restart the disposed scheduler. *)
-                    process_job execution job
-                | _ when not execution.terminal -> process_job execution job
+                    process_job execution ~cancelling job
+                | _ when not execution.terminal -> process_job execution ~cancelling job
                 | _ -> ())
             jobs;
           if execution.evicted then []
@@ -873,7 +889,13 @@ let activate execution jobs =
             (* A query-only activation must not run ordinary workflow fibers:
                doing so could append commands while Core is expecting only
                query answers and could retain a continuation at the boundary. *)
-            if not execution.terminal && not query_only then begin
+            if cancelling && not execution.terminal then (
+              (* A resolution can follow the cancel job in this same batch.
+                 Request only work still outstanding, and never resume the
+                 root, handlers or condition checks while awaiting Core. *)
+              if Workflow_context_store.cancellation_complete execution.context
+              then emit_terminal execution Activation.Cancel_workflow_execution)
+            else if not execution.terminal && not query_only then begin
               (* Initialization records the start immediately for duplicate
                  detection, but handlers from this activation enter the FIFO
                  before the root. Later activations never queue another root. *)

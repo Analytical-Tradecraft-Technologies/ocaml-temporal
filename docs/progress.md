@@ -15,6 +15,21 @@ implementation when a later entry documents that work as complete. The
 records the current tested source, named assertions and successful CI job for
 the Temporal acceptance controllers.
 
+## 2026-12-28 Workflow cancellation propagation
+
+[`Workflow.set_cancellation_policy Workflow.Propagate`](reference/durable-operation-policies.md#workflow-cancellation)
+lets a run request cancellation of pending remote activities and children.
+The default stays `Immediate` to preserve existing command histories.
+The runtime reuses each operation's cancellation policy and request state
+so a handle or scope cannot cause a duplicate request. Waiting for Core
+resolutions leaves workflow fibers suspended. Durable cleanup remains
+separate (#514).
+
+The [activation cases](../test/runtime/test_activation.ml) specify command
+order, wait conditions and same-activation races. The [read-only cases](../test/runtime/test_read_only_mode.ml)
+check the setter in queries and validators. These are runtime tests, with
+no live-server qualification implied.
+
 ## 2026-10-17: v1 policy and qualification docs reconciled with merged work (#489, #514)
 
 This is a documentation-only correction; the v1 support policy's approval

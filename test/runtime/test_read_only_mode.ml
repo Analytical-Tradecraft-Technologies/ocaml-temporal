@@ -127,6 +127,10 @@ let probe stash : probe list =
   [ typed ~fragment:"read-only" "Local.set" (T.Workflow_context.Local.set counter 99);
     typed ~fragment:"read-only" "random_int" (T.Workflow.random_int ~bound:1000);
     typed ~fragment:"read-only" "uuid4" (T.Workflow.uuid4 ());
+    ("set_cancellation_policy",
+     match T.Workflow.set_cancellation_policy T.Workflow.Propagate with
+     | Error error -> T.Error.kind error = "defect"
+     | Ok () -> false);
     ready "start_sleep" (T.Workflow.start_sleep (ms 1_000L));
     ready "start_sleep zero" (T.Workflow.start_sleep (ms 0L));
     ready "scoped start_sleep" (T.Workflow.start_sleep ~scope (ms 1_000L));
@@ -515,8 +519,49 @@ let test_accepted_update_mutates_and_suspends () =
      = [ Activation.Update_response
            { protocol_instance_id = "p"; response = `Completed unit_payload } ])
 
+(** While cancellation waits for an activity, a query must still be
+    answered. An update in the requesting batch must receive a rejection,
+    even when it precedes the cancellation job. *)
+let test_interactions_while_cancelling () =
+  let run () =
+    let open T.Result_syntax in
+    let* () = T.Workflow.set_cancellation_policy T.Workflow.Propagate in
+    T.Activity.execute ~cancellation_type:T.Activity.Wait_cancellation_completed
+      activity "pending"
+  in
+  let definition =
+    Temporal_base.Definition.make ~name:"cancel_interactions"
+      ~input:Temporal_base.Codec.unit ~output:Temporal_base.Codec.unit
+      ~implementation:(Some (fun () -> Result.map_error base_error (run ())))
+  in
+  let query = Execution.make_query_handler ~name:"probe" ~dispatch:(fun _ -> Ok unit_payload) in
+  let execution = Execution.start ~query_handlers:[ query ] definition () in
+  let open Activation in
+  (match Execution.activate execution [ Start_workflow ] with
+  | [ Schedule_activity { seq = 1L; _ } ] -> ()
+  | _ -> failwith "missing waiting activity");
+  (match Execution.activate execution [ update_job "one"; Cancel_workflow ] with
+  | [ Update_response { protocol_instance_id = "protocol-one"; response = `Rejected error };
+      Request_cancel_activity { seq = 1L } ]
+    when (Temporal_base.Error.view error).category = `Cancelled -> ()
+  | _ -> failwith "expected cancellation rejection before the activity request");
+  check "query during cancellation"
+    (Execution.activate execution [ query_job "waiting" ]
+     = [ Query_result { query_id = "waiting"; result = Ok unit_payload } ]);
+  let signal =
+    Signal_workflow { signal_name = "late"; input = []; identity = "test"; headers = [] }
+  in
+  (match Execution.activate execution [ signal; update_job "two" ] with
+  | [ Update_response { protocol_instance_id = "protocol-two"; response = `Rejected error } ]
+    when (Temporal_base.Error.view error).category = `Cancelled -> ()
+  | _ -> failwith "late interactions disturbed cancellation");
+  check "final resolution closes the run"
+    (Execution.activate execution [ Resolve_activity { seq = 1L; result = Ok unit_payload } ]
+     = [ Cancel_workflow_execution ])
+
 (** Runs every #513 regression; any failure raises and fails the alias. *)
 let () =
   test_interference_leaves_history_unchanged ();
   test_restore_after_exception_and_nesting ();
+  test_interactions_while_cancelling ();
   test_accepted_update_mutates_and_suspends ()

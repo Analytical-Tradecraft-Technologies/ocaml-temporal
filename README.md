@@ -78,12 +78,12 @@ platforms does not establish live compatibility there.
   `Async_handle.is_worker_shutting_down` and a retryable `"WorkerShutdown"`
   heartbeat error (#1157). Bounded operational shutdown qualification remains
   incomplete.
-- Workflow-level cooperative cancellation and durable cleanup are not
-  supported ([#514](https://github.com/Analytical-Tradecraft-Technologies/ocaml-temporal/issues/514)):
-  `Client.cancel` closes the run as cancelled without letting workflow code
-  run cleanup first, and the proposed
-  [v1 support policy](docs/reference/v1-support-policy.md) excludes it from
-  MVP v1.
+- By default, `Client.cancel` closes a workflow immediately. A workflow can
+  [opt into propagation](docs/reference/durable-operation-policies.md#workflow-cancellation)
+  to cancel outstanding remote activities and children according to their
+  cancellation policies. Running user compensation code during cancellation
+  remains outside the [v1 support policy](docs/reference/v1-support-policy.md)
+  ([#514](https://github.com/Analytical-Tradecraft-Technologies/ocaml-temporal/issues/514)).
 - Offline replay of binary histories is available through
   [`Temporal.Replay`](docs/guides/workflows.md#replay-recorded-histories-before-deploying)
   and the copyable [replay command example](examples/README.md#replay-recorded-histories-before-deploying);
@@ -420,6 +420,7 @@ AI models used to help build this project:
 
 ### OpenAI
 - GPT-6
+- GPT-6.3 Astra
 - GPT-6.1 Sol
 - GPT-5
 - GPT-5.5

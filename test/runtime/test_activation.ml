@@ -1621,8 +1621,11 @@ let test_child_started_failure_paths () =
     without producing a workflow command. *)
 let test_cancel_and_evict () =
   let cancelled = Execution.start greeting_workflow "Ada" in
-  ignore (Execution.activate cancelled [ Activation.Start_workflow ]);
-  expect "cancellation command" [ Activation.Cancel_workflow_execution ]
+  (match Execution.activate cancelled [ Activation.Start_workflow ] with
+  | [ Activation.Schedule_activity { seq = 1L; _ } ] -> ()
+  | _ -> failwith "default cancellation requires a pending activity");
+  expect "default cancellation closes without propagating"
+    [ Activation.Cancel_workflow_execution ]
     (Execution.activate cancelled [ Activation.Cancel_workflow ]);
   let evicted = Execution.start greeting_workflow "Ada" in
   ignore (Execution.activate evicted [ Activation.Start_workflow ]);
@@ -1630,6 +1633,175 @@ let test_cancel_and_evict () =
     (Execution.activate evicted [ Activation.Remove_from_cache ]);
   expect "evicted execution stays inert" []
     (Execution.activate evicted [ Activation.Start_workflow ])
+
+(** Run a public parent with propagation enabled before it schedules any work.
+    The body returns a string so the existing activity and child definitions
+    can be awaited directly. *)
+let propagating_parent body =
+  let parent =
+    Temporal.Workflow.define ~name:"propagating_parent"
+      ~input:Temporal.Codec.unit ~output:Temporal.Codec.string (fun () ->
+        let open Temporal.Result_syntax in
+        let* () = Temporal.Workflow.set_cancellation_policy Temporal.Workflow.Propagate in
+        body ())
+  in
+  Execution.start parent ()
+
+(** The setter requires a workflow turn. Switching back to Immediate while
+    work is pending must restore the default behavior for this execution. *)
+let test_cancellation_policy_setter () =
+  (match Temporal.Workflow.set_cancellation_policy Temporal.Workflow.Propagate with
+  | Error error -> expect "detached setter" "defect" (Temporal.Error.kind error)
+  | Ok () -> failwith "cancellation policy accepted outside a workflow");
+  let execution =
+    propagating_parent (fun () ->
+        let open Temporal.Result_syntax in
+        let pending = Temporal.Activity.start greeting "Ada" in
+        let* () = Temporal.Workflow.set_cancellation_policy Temporal.Workflow.Immediate in
+        Temporal.Future.await pending)
+  in
+  (match Execution.activate execution [ Activation.Start_workflow ] with
+  | [ Activation.Schedule_activity _ ] -> ()
+  | _ -> failwith "switching policy changed the scheduled work");
+  expect "restore immediate cancellation" [ Activation.Cancel_workflow_execution ]
+    (Execution.activate execution [ Activation.Cancel_workflow ])
+
+(** A cancellation in the initial batch precedes even the policy setter.
+    Once the parent has run, Try_cancel sends the request before closing
+    in that same activation, without requiring an activity resolution. *)
+let test_propagate_activity () =
+  let start () =
+    propagating_parent (fun () ->
+        Temporal.Activity.execute ~cancellation_type:Temporal.Activity.Try_cancel
+          greeting "Ada")
+  in
+  let open Activation in
+  expect "cancel before policy installation" [ Cancel_workflow_execution ]
+    (Execution.activate (start ()) [ Start_workflow; Cancel_workflow ]);
+  let execution = start () in
+  (match Execution.activate execution [ Start_workflow ] with
+  | [ Schedule_activity { seq = 1L; cancellation_type = Try_cancel; _ } ] -> ()
+  | _ -> failwith "expected a pending Try_cancel activity");
+  expect "request activity cancellation before closing"
+    [ Request_cancel_activity { seq = 1L }; Cancel_workflow_execution ]
+    (Execution.activate execution [ Cancel_workflow; Cancel_workflow ]);
+  expect "terminal cancellation is inert" []
+    (Execution.activate execution [ Cancel_workflow ])
+
+(** A child's start acknowledgement is distinct from the resolution that
+    releases a waiting parent. Repeated cancellation cannot shorten the
+    wait or send a second request. *)
+let test_propagate_waiting_child () =
+  let execution =
+    propagating_parent (fun () ->
+        Temporal.Child_workflow.execute ~id:"waiting-child"
+          ~cancellation_type:Temporal.Child_workflow.Wait_cancellation_completed
+          greeting_child "Ada")
+  in
+  let open Activation in
+  (match Execution.activate execution [ Start_workflow ] with
+  | [ Start_child_workflow
+        { seq = 1L; cancellation_type = Child_wait_cancellation_completed; _ } ] -> ()
+  | _ -> failwith "expected a child with completion wait policy");
+  expect "request child cancellation and keep parent open"
+    [ Cancel_child_workflow { seq = 1L; reason = "cancelled by workflow" } ]
+    (Execution.activate execution [ Cancel_workflow ]);
+  expect "start acknowledgement does not release the wait" []
+    (Execution.activate execution [ child_started 1L ]);
+  expect "repeated cancellation while waiting" []
+    (Execution.activate execution [ Cancel_workflow ]);
+  let cancelled =
+    Temporal_base.Error.make ~category:`Cancelled ~message:"child stopped" ()
+  in
+  expect "child resolution releases parent cancellation"
+    [ Cancel_workflow_execution ]
+    (Execution.activate execution
+       [ Resolve_child_workflow { seq = 1L; result = Error cancelled } ])
+
+(** A mixed run exercises ordering across the two operation tables. Neither
+    abandoned operations nor local work participates in the wait. A successful
+    activity result must release its own wait without resuming the parent. *)
+let test_propagate_mixed_operations ~replaying =
+  let execution =
+    propagating_parent (fun () ->
+        let open Temporal in
+        ignore (Child_workflow.start ~id:"first" greeting_child "Ada");
+        ignore (Activity.start ~cancellation_type:Activity.Abandon greeting "Ada");
+        ignore (Child_workflow.start ~id:"abandoned"
+                  ~cancellation_type:Child_workflow.Abandon greeting_child "Ada");
+        let pending =
+          Activity.start ~cancellation_type:Activity.Wait_cancellation_completed
+            greeting "Ada"
+        in
+        ignore (Activity.start_local greeting "Ada");
+        ignore (Child_workflow.start ~id:"last"
+                  ~cancellation_type:Child_workflow.Wait_cancellation_requested
+                  greeting_child "Ada");
+        Future.await pending)
+  in
+  Execution.set_activation_is_replaying execution replaying;
+  let open Activation in
+  (match Execution.activate execution [ Start_workflow ] with
+  | [ Start_child_workflow { seq = 1L; cancellation_type = Child_try_cancel; _ };
+      Schedule_activity { seq = 2L; cancellation_type = Abandon; _ };
+      Start_child_workflow { seq = 3L; cancellation_type = Child_abandon; _ };
+      Schedule_activity { seq = 4L; cancellation_type = Wait_cancellation_completed; _ };
+      Schedule_local_activity { seq = 5L; _ };
+      Start_child_workflow { seq = 6L; cancellation_type = Child_wait_cancellation_requested; _ } ] -> ()
+  | _ -> failwith "mixed cancellation setup lost an operation or its policy");
+  expect "child acknowledgements" []
+    (Execution.activate execution [ child_started 1L; child_started 3L; child_started 6L ]);
+  expect "cancel eligible operations in sequence order"
+    [ Cancel_child_workflow { seq = 1L; reason = "cancelled by workflow" };
+      Request_cancel_activity { seq = 4L };
+      Cancel_child_workflow { seq = 6L; reason = "cancelled by workflow" } ]
+    (Execution.activate execution [ Cancel_workflow ]);
+  expect "activity resolution cannot resume parent or release child wait" []
+    (Execution.activate execution
+       [ Resolve_activity { seq = 4L; result = Ok (payload "done") } ]);
+  expect "close after last wait even with other operations pending"
+    [ Cancel_workflow_execution ]
+    (Execution.activate execution
+       [ Resolve_child_workflow { seq = 6L; result = Ok (payload "done") } ])
+
+(** A request already sent through a handle still carries its wait obligation.
+    Propagation must share the handle's idempotence state. *)
+let test_propagate_after_handle_cancel () =
+  let execution =
+    propagating_parent (fun () ->
+        let open Temporal.Result_syntax in
+        let handle =
+          Temporal.Activity.start_handle
+            ~cancellation_type:Temporal.Activity.Wait_cancellation_completed
+            greeting "Ada"
+        in
+        let* () = Temporal.Activity.cancel handle in
+        Temporal.Future.await (Temporal.Activity.future handle))
+  in
+  let open Activation in
+  (match Execution.activate execution [ Start_workflow ] with
+  | [ Schedule_activity { seq = 1L; _ }; Request_cancel_activity { seq = 1L } ] -> ()
+  | _ -> failwith "handle did not request activity cancellation");
+  expect "wait without repeating the handle request" []
+    (Execution.activate execution [ Cancel_workflow ]);
+  expect "close on activity resolution" [ Cancel_workflow_execution ]
+    (Execution.activate execution
+       [ Resolve_activity { seq = 1L; result = Ok (payload "done") } ])
+
+(** Core can deliver the resolution alongside cancellation in either order.
+    The resolved sequence must never receive a stale cancellation command. *)
+let test_propagate_resolution_race () =
+  let open Activation in
+  let resolved = Resolve_activity { seq = 1L; result = Ok (payload "done") } in
+  List.iter
+    (fun jobs ->
+      let execution =
+        propagating_parent (fun () -> Temporal.Activity.execute greeting "Ada")
+      in
+      ignore (Execution.activate execution [ Start_workflow ]);
+      expect "cancel a parent whose activity just finished"
+        [ Cancel_workflow_execution ] (Execution.activate execution jobs))
+    [ [ Cancel_workflow; resolved ]; [ resolved; Cancel_workflow ] ]
 
 (** Confirms the public continue-as-new operation buffers a terminal command,
     stops the current workflow fiber before it can schedule later work, and
@@ -2617,6 +2789,13 @@ let () =
   test_child_started_acknowledgment ();
   test_child_started_failure_paths ();
   test_cancel_and_evict ();
+  test_cancellation_policy_setter ();
+  test_propagate_activity ();
+  test_propagate_waiting_child ();
+  test_propagate_mixed_operations ~replaying:false;
+  test_propagate_mixed_operations ~replaying:true;
+  test_propagate_after_handle_cancel ();
+  test_propagate_resolution_race ();
   test_continue_as_new_terminal ();
   test_codec_callback_preserves_terminal_control ();
   test_codec_callback_preserves_shutdown_control ();
