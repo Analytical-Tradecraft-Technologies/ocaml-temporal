@@ -104,7 +104,10 @@ val query_read_owner_matches : int -> bool
 val in_owner_turn : t -> bool
 
 (** Response to a workflow cancellation job, local to this execution. *)
-type cancellation_policy = Immediate | Propagate | Propagate_until_child_failure
+type cancellation_policy =
+  | Immediate
+  | Propagate
+  | Propagate_until_child_failure of (Temporal_base.Error.t -> Temporal_base.Error.t)
 
 (** Sets the run policy from a writable workflow turn. Defaults to [Immediate]. *)
 val set_cancellation_policy : t -> cancellation_policy -> unit

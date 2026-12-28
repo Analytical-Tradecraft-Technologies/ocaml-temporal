@@ -271,12 +271,17 @@ the run still closes as cancelled. A child start acknowledgement alone
 does not release either wait. `Temporal.Testing` reports the child's outcome
 for both wait policies because it has no separate request acknowledgement.
 
-Use `Workflow.Propagate_until_child_failure` only when all children with
+Use `Workflow.Propagate_until_child_failure filter` only when all children with
 `Wait_cancellation_completed` belong to one group. The runtime requests
 cancellation in the same order as `Propagate`. A successful child releases
 only its own wait. The first child error in the group, including cancellation,
 releases all remaining group waits. Cancellation closes the parent as
-cancelled. Any other first error fails the parent with filtered diagnostics.
+cancelled. Any other first error passes through
+`filter` once and fails the parent with its result. Use the same pure
+function as for normal child errors. It runs read-only and must neither
+suspend nor schedule work. For example, pass
+`Error.forward_filtered ~message:"child failed"` to retain wrapper and
+retry metadata while dropping upstream diagnostics.
 Activity waits and child request acknowledgements still have to settle.
 
 Group membership is determined on entry to the activation that requests

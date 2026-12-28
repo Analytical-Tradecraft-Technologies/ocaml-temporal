@@ -38,11 +38,16 @@ type activation_history = {
 }
 
 (** Workflow cancellation is immediate unless the run explicitly opts in. *)
-type cancellation_policy = Immediate | Propagate | Propagate_until_child_failure
+type cancellation_policy =
+  | Immediate
+  | Propagate
+  | Propagate_until_child_failure of (Temporal_base.Error.t -> Temporal_base.Error.t)
 
 (** Completion waits for children may form one group. Activity waits and
     request acknowledgements always settle independently. *)
-type cancellation_wait = Independent | Child_group
+type cancellation_wait =
+  | Independent
+  | Child_group of (Temporal_base.Error.t -> Temporal_base.Error.t)
 
 (** Completion obligations are fixed before a cancellation batch resolves
     any starts. Independent waits can outlive the first child error. *)
@@ -461,14 +466,14 @@ let set_cancellation_policy context policy =
     abandoned children nor request-only waits belong to the group. *)
 let child_completion_wait context = function
   | Immediate | Propagate -> Some Independent
-  | Propagate_until_child_failure ->
+  | Propagate_until_child_failure filter ->
       let starting (child : child_workflow_state) =
         child.cancellation_type = Activation.Child_wait_cancellation_completed
         && Option.is_none child.start_run_id
       in
       if Seq.exists starting (Hashtbl.to_seq_values context.child_workflows)
       then None
-      else Some Child_group
+      else Some (Child_group filter)
 
 (** Capture the group that workflow code was awaiting on entry. A start
     acknowledgement later in this batch cannot change that phase. *)
@@ -1104,12 +1109,12 @@ let settle_operation context ~seq resolve result =
   | Requested drain | Draining drain ->
       let waiting = drain.waiting in
       (match Hashtbl.find_opt waiting seq, result with
-      | Some Child_group, Error error ->
+      | Some (Child_group filter), Error error ->
           if (Temporal_base.Error.view error).category <> `Cancelled then
             drain.failure <-
-              Some (Temporal_base.Error.forward_filtered ~message:"child workflow failed" error);
+              Some (with_read_only_query context (fun () -> filter error));
           Hashtbl.filter_map_inplace
-            (fun _ kind -> if kind = Child_group then None else Some kind)
+            (fun _ -> function Child_group _ -> None | Independent -> Some Independent)
             waiting
       | _ -> Hashtbl.remove waiting seq)
 

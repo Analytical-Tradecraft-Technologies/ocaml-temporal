@@ -75,11 +75,14 @@ type cancellation_policy =
   | Propagate
       (** Request cancellation of outstanding remote activities and children
           in schedule order before closing the run as cancelled. *)
-  | Propagate_until_child_failure
+  | Propagate_until_child_failure of (Error.t -> Error.t)
       (** Like [Propagate], but group all child completion waits. The first
           error in this group, including cancellation, releases the whole
           group and determines the parent outcome. Non-cancellation errors
-          fail the parent. If any group member lacks a start acknowledgement
+          pass through the supplied function once before failing the parent.
+          The function must be deterministic and runs in a read-only callback.
+          Use {!Error.forward_filtered} to select safe diagnostics.
+          If any group member lacks a start acknowledgement
           on entry to the cancelling activation, skip the group wait. Activity
           waits and child request acknowledgements remain independent. *)
 

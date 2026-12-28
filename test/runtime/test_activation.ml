@@ -1774,7 +1774,7 @@ let test_propagate_until_child_failure () =
     (Execution.activate ordinary [ stopped ]);
   expect "ordinary propagation waits for both" close
     (Execution.activate ordinary [ done_first ]);
-  let policy = Temporal.Workflow.Propagate_until_child_failure in
+  let policy = Temporal.Workflow.Propagate_until_child_failure Fun.id in
   let early = cancel_siblings policy in
   expect "cancelled child releases sibling" close (Execution.activate early [ stopped ]);
   expect "late sibling cannot close twice" [] (Execution.activate early [ done_first ]);
@@ -1787,7 +1787,7 @@ let test_propagate_until_child_failure () =
     closing immediately, every cancellation command must precede closure. *)
 let test_cancel_during_group_start () =
   let open Activation in
-  let policy = Temporal.Workflow.Propagate_until_child_failure in
+  let policy = Temporal.Workflow.Propagate_until_child_failure Fun.id in
   List.iter
     (fun jobs ->
       ignore (cancel_siblings ~jobs ~pending:[ 2L ] ~closing:true policy))
@@ -1823,9 +1823,26 @@ let test_child_failure_preserves_independent_waits () =
     Temporal_base.Error.make ~category:`Child_workflow ~message:"child failed" ()
   in
   let failed = Resolve_child_workflow { seq = 1L; result = Error failure } in
+  let safe =
+    Temporal_base.Error.make ~category:`Child_workflow ~message:"safe" ()
+  in
+  let calls = ref 0 in
+  let filter error =
+    incr calls;
+    expect "filter receives the original failure" failure error;
+    (match Temporal.Workflow.set_cancellation_policy Temporal.Workflow.Immediate with
+    | Ok () -> failwith "child failure filter mutated cancellation policy"
+    | Error _ -> ());
+    safe
+  in
+  let filtered = cancel_siblings (Temporal.Workflow.Propagate_until_child_failure filter) in
+  expect "group failure is mapped once" [ Fail_workflow safe ]
+    (Execution.activate filtered
+       [ failed; Resolve_child_workflow { seq = 2L; result = Error failure } ]);
+  expect "filter count" 1 !calls;
   let requested = Resolve_child_workflow { seq = 3L; result = Ok (payload "done") } in
   let activity = Resolve_activity { seq = 4L; result = Ok (payload "done") } in
-  let policy = Temporal.Workflow.Propagate_until_child_failure in
+  let policy = Temporal.Workflow.Propagate_until_child_failure Fun.id in
   List.iter
     (fun (first, last) ->
       let run = cancel_siblings ~mixed:true policy in
