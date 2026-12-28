@@ -44,13 +44,20 @@ type cancellation_policy = Immediate | Propagate | Propagate_until_child_failure
     request acknowledgements always settle independently. *)
 type cancellation_wait = Independent | Child_group
 
+(** Completion obligations are fixed before a cancellation batch resolves
+    any starts. Independent waits can outlive the first child error. *)
+type cancellation_drain = {
+  waiting : (int64, cancellation_wait) Hashtbl.t;
+  mutable failure : Temporal_base.Error.t option;
+}
+
 (** [Requested] suppresses normal work while the activation's resolutions
     retire operations. [Draining] tracks only sequences whose cancellation
     policy requires a Core resolution, including previously cancelled work. *)
 type cancellation_state =
   | Running of cancellation_policy
-  | Requested of cancellation_policy
-  | Draining of (int64, cancellation_wait) Hashtbl.t
+  | Requested of cancellation_drain
+  | Draining of cancellation_drain
 
 (** Function saved for each pending activity. It receives the raw payload,
     decodes it to the activity's declared output type, and completes the future
@@ -449,6 +456,34 @@ let set_cancellation_policy context policy =
   reject_in_read_only_callback context ~what:"cancellation policy";
   context.cancellation <- Running policy
 
+(** A caller waiting for a group of child starts can leave that wait on
+    cancellation. Still request cancellation for every sibling. Neither
+    abandoned children nor request-only waits belong to the group. *)
+let child_completion_wait context = function
+  | Immediate | Propagate -> Some Independent
+  | Propagate_until_child_failure ->
+      let starting (child : child_workflow_state) =
+        child.cancellation_type = Activation.Child_wait_cancellation_completed
+        && Option.is_none child.start_run_id
+      in
+      if Seq.exists starting (Hashtbl.to_seq_values context.child_workflows)
+      then None
+      else Some Child_group
+
+(** Capture the group that workflow code was awaiting on entry. A start
+    acknowledgement later in this batch cannot change that phase. *)
+let begin_cancellation context policy =
+  let waiting = Hashtbl.create 8 in
+  Option.iter
+    (fun wait ->
+      Hashtbl.iter
+        (fun seq (child : child_workflow_state) ->
+          if child.cancellation_type = Activation.Child_wait_cancellation_completed
+          then Hashtbl.add waiting seq wait)
+        context.child_workflows)
+    (child_completion_wait context policy);
+  Requested { waiting; failure = None }
+
 (** Recognize cancellation before dispatching interactions in the same batch.
     Core can deliver those before the cancel job. A repeated request must
     never replace an existing set of pending resolutions. *)
@@ -459,7 +494,7 @@ let prepare_cancellation context jobs =
       let requested =
         List.exists (function Activation.Cancel_workflow -> true | _ -> false) jobs
       in
-      if requested then context.cancellation <- Requested policy;
+      if requested then context.cancellation <- begin_cancellation context policy;
       requested
   | Requested _ | Draining _ -> true
 
@@ -1000,26 +1035,11 @@ let continue_as_new ?memo ?(options = Activation.Continue_as_new_options.none)
 let bridge_error message =
   Temporal_base.Error.make ~non_retryable:true ~category:`Bridge ~message ()
 
-(** A caller waiting for a group of child starts can leave that wait on
-    cancellation. Still request cancellation for every sibling. Neither
-    abandoned children nor request-only waits belong to the group. *)
-let child_completion_wait context = function
-  | Immediate | Propagate -> Some Independent
-  | Propagate_until_child_failure ->
-      let starting (child : child_workflow_state) =
-        child.cancellation_type = Activation.Child_wait_cancellation_completed
-        && Option.is_none child.start_run_id
-      in
-      if Seq.exists starting (Hashtbl.to_seq_values context.child_workflows)
-      then None
-      else Some Child_group
-
 (** Snapshot the unresolved operations after the job pass. Both tables
     share one monotonic sequence, so sorting across them reproduces schedule
     order regardless of hash iteration. A prior handle or scope cancellation
     suppresses the command but leaves any wait obligation intact. *)
-let propagate_cancellation context policy =
-  let completion_wait = child_completion_wait context policy in
+let propagate_cancellation context drain =
   let activities =
     Hashtbl.fold
       (fun seq state pending ->
@@ -1048,11 +1068,11 @@ let propagate_cancellation context policy =
         | Activation.Child_abandon -> pending
         | Child_try_cancel -> request None
         | Child_wait_cancellation_requested -> request (Some Independent)
-        | Child_wait_cancellation_completed -> request completion_wait)
+        | Child_wait_cancellation_completed -> request None)
       context.child_workflows activities
     |> List.sort (fun (a, _, _, _) (b, _, _, _) -> Int64.compare a b)
   in
-  let waiting = Hashtbl.create 8 in
+  let waiting = drain.waiting in
   List.iter
     (fun (seq, requested, wait, command) ->
       Option.iter (Hashtbl.add waiting seq) wait;
@@ -1060,15 +1080,20 @@ let propagate_cancellation context policy =
         requested := true;
         emit context command))
     operations;
-  context.cancellation <- Draining waiting;
-  Hashtbl.length waiting = 0
+  context.cancellation <- Draining drain
 
 (** Called instead of running fibers after each cancellation job pass. *)
-let cancellation_complete context =
+let cancellation_outcome context =
+  let outcome drain =
+    if Hashtbl.length drain.waiting > 0 then None
+    else Some (match drain.failure with Some error -> Error error | None -> Ok ())
+  in
   match context.cancellation with
-  | Requested policy -> propagate_cancellation context policy
-  | Draining waiting -> Hashtbl.length waiting = 0
-  | Running _ -> false
+  | Requested drain ->
+      propagate_cancellation context drain;
+      outcome drain
+  | Draining drain -> outcome drain
+  | Running _ -> None
 
 (** The usual resolution path validates and retires each operation. While
     cancelling, consume the result without decoding user payloads or waking
@@ -1076,10 +1101,13 @@ let cancellation_complete context =
 let settle_operation context ~seq resolve result =
   match context.cancellation with
   | Running _ -> resolve result
-  | Requested _ -> ()
-  | Draining waiting ->
+  | Requested drain | Draining drain ->
+      let waiting = drain.waiting in
       (match Hashtbl.find_opt waiting seq, result with
-      | Some Child_group, Error _ ->
+      | Some Child_group, Error error ->
+          if (Temporal_base.Error.view error).category <> `Cancelled then
+            drain.failure <-
+              Some (Temporal_base.Error.forward_filtered ~message:"child workflow failed" error);
           Hashtbl.filter_map_inplace
             (fun _ kind -> if kind = Child_group then None else Some kind)
             waiting
@@ -1702,8 +1730,10 @@ let shutdown context =
   Condition_store.shutdown context.conditions;
   Scheduler.shutdown context.scheduler;
   (match context.cancellation with
-  | Draining waiting -> Hashtbl.clear waiting
-  | Running _ | Requested _ -> ());
+  | Draining drain | Requested drain ->
+      Hashtbl.clear drain.waiting;
+      drain.failure <- None
+  | Running _ -> ());
   Hashtbl.clear context.activities;
   Hashtbl.clear context.local_activities;
   Hashtbl.clear context.child_workflows;

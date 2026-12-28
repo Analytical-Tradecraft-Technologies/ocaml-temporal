@@ -78,9 +78,10 @@ type cancellation_policy =
   | Propagate_until_child_failure
       (** Like [Propagate], but group all child completion waits. The first
           error in this group, including cancellation, releases the whole
-          group. If any group member is still waiting to start when requests
-          are issued, skip the group wait. Activity waits and child request
-          acknowledgements remain independent. *)
+          group and determines the parent outcome. Non-cancellation errors
+          fail the parent. If any group member lacks a start acknowledgement
+          on entry to the cancelling activation, skip the group wait. Activity
+          waits and child request acknowledgements remain independent. *)
 
 (** Selects the policy for this execution. Call this in workflow code before
     starting work. The last selection before cancellation applies to all

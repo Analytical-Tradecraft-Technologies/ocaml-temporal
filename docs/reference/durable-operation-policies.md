@@ -275,14 +275,18 @@ Use `Workflow.Propagate_until_child_failure` only when all children with
 `Wait_cancellation_completed` belong to one group. The runtime requests
 cancellation in the same order as `Propagate`. A successful child releases
 only its own wait. The first child error in the group, including cancellation,
-releases all remaining group waits. If a group member still lacks a start
-acknowledgement after the initial resolution pass, the runtime sends all
-requests but skips the group wait. A pending start can therefore cause the
-parent to close in the requesting task.
-
+releases all remaining group waits. Cancellation closes the parent as
+cancelled. Any other first error fails the parent with filtered diagnostics.
 Activity waits and child request acknowledgements still have to settle.
-A child that finishes in the activation requesting cancellation is already
-outside the group. Choose `Propagate` if every child must finish cleanup,
+
+Group membership is determined on entry to the activation that requests
+cancellation. A child failure in the same activation counts even when
+it precedes the cancellation job. If any member still lacks a start
+acknowledgement on entry, the runtime skips the group wait entirely, even
+if that acknowledgement arrives in this activation. The runtime sends
+requests only for outstanding operations after processing the jobs.
+
+Choose `Propagate` if every child must finish cleanup,
 since early parent closure can terminate a sibling under its parent-close
 policy. Update exhaustive matches on `cancellation_policy` for the new case.
 

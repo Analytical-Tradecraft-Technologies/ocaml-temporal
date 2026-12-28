@@ -893,8 +893,10 @@ let activate execution jobs =
               (* A resolution can follow the cancel job in this same batch.
                  Request only work still outstanding, and never resume the
                  root, handlers or condition checks while awaiting Core. *)
-              if Workflow_context_store.cancellation_complete execution.context
-              then emit_terminal execution Activation.Cancel_workflow_execution)
+              match Workflow_context_store.cancellation_outcome execution.context with
+              | None -> ()
+              | Some (Error error) -> fail execution error
+              | Some (Ok ()) -> emit_terminal execution Activation.Cancel_workflow_execution)
             else if not execution.terminal && not query_only then begin
               (* Initialization records the start immediately for duplicate
                  detection, but handlers from this activation enter the FIFO

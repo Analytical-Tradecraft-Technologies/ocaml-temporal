@@ -115,8 +115,8 @@ val set_cancellation_policy : t -> cancellation_policy -> unit
 val prepare_cancellation : t -> Activation.job list -> bool
 
 (** After the job pass, sends pending cancellations once in schedule order.
-    Returns [true] when no operation requires another resolution from Core. *)
-val cancellation_complete : t -> bool
+    Returns [None] while waiting, then cancellation or a grouped failure. *)
+val cancellation_outcome : t -> (unit, Temporal_base.Error.t) result option
 
 (** Allocates a key for execution-local workflow state. The key itself may be
     retained by a workflow definition and its registered interaction handlers;

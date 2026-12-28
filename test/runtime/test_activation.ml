@@ -1721,7 +1721,8 @@ let test_propagate_waiting_child () =
 (** Start two children that wait for cancellation completion. In mixed runs
     a third child waits for request acceptance and an activity waits for
     completion. Each resolution arrives after the cancellation command batch. *)
-let cancel_siblings ?(mixed = false) ?(pending = []) ?(closing = false) policy =
+let cancel_siblings ?(mixed = false) ?(pending = []) ?(closing = false)
+    ?(jobs = [ Activation.Cancel_workflow ]) policy =
   let execution =
     propagating_parent ~policy (fun () ->
         let open Temporal in
@@ -1753,7 +1754,7 @@ let cancel_siblings ?(mixed = false) ?(pending = []) ?(closing = false) policy =
   in
   expect "all requests precede closure"
     (if closing then requests @ [ Cancel_workflow_execution ] else requests)
-    (Execution.activate execution [ Cancel_workflow ]);
+    (Execution.activate execution jobs);
   execution
 
 (** Only the opt-in policy releases an unresolved sibling on failure. Use
@@ -1787,7 +1788,12 @@ let test_propagate_until_child_failure () =
 let test_cancel_during_group_start () =
   let open Activation in
   let policy = Temporal.Workflow.Propagate_until_child_failure in
-  ignore (cancel_siblings ~pending:[ 2L ] ~closing:true policy);
+  List.iter
+    (fun jobs ->
+      ignore (cancel_siblings ~jobs ~pending:[ 2L ] ~closing:true policy))
+    [ [ Cancel_workflow ];
+      [ child_started 2L; Cancel_workflow ];
+      [ Cancel_workflow; child_started 2L ] ];
   let ordinary = cancel_siblings ~pending:[ 2L ] Temporal.Workflow.Propagate in
   let success = Ok (payload "done") in
   expect "ordinary propagation retains the pending child" []
@@ -1825,7 +1831,7 @@ let test_child_failure_preserves_independent_waits () =
       let run = cancel_siblings ~mixed:true policy in
       expect "child failure retains independent waits" [] (Execution.activate run [ failed ]);
       expect "one independent wait remains" [] (Execution.activate run [ first ]);
-      expect "remaining sibling no longer delays closure" [ Cancel_workflow_execution ]
+      expect "failure wins once independent waits finish" [ Fail_workflow failure ]
         (Execution.activate run [ last ]))
     [ (requested, activity); (activity, requested) ];
   (* A failure from the request-only child must not release completion waits. *)
@@ -1833,8 +1839,42 @@ let test_child_failure_preserves_independent_waits () =
   expect "request-only failure retains both siblings" []
     (Execution.activate run [ Resolve_child_workflow { seq = 3L; result = Error failure } ]);
   expect "completion waits survive the activity" [] (Execution.activate run [ activity ]);
-  expect "completion failure finally releases sibling" [ Cancel_workflow_execution ]
-    (Execution.activate run [ failed ])
+  expect "completion failure finally releases sibling" [ Fail_workflow failure ]
+    (Execution.activate run [ failed ]);
+  let stopped =
+    Resolve_child_workflow
+      { seq = 2L;
+        result = Error (Temporal_base.Error.make ~category:`Cancelled ~message:"stopped" ()) }
+  in
+  List.iter
+    (fun (jobs, terminal) ->
+      let run = cancel_siblings policy in
+      expect "first error determines group outcome" [ terminal ]
+        (Execution.activate run jobs))
+    [ ([ failed; stopped ], Fail_workflow failure);
+      ([ stopped; failed ], Cancel_workflow_execution) ];
+  (* At cancellation the parent is waiting on both started children.
+     A failure in the same job batch must not disappear, in either order. *)
+  List.iter
+    (fun jobs ->
+      let run =
+        propagating_parent ~policy (fun () ->
+            let open Temporal in
+            let start id =
+              Child_workflow.start ~id ~cancellation_type:Child_workflow.Wait_cancellation_completed
+                greeting_child "Ada"
+            in
+            let first = start "first" in
+            ignore (start "second");
+            Future.await first)
+      in
+      ignore (Execution.activate run [ Start_workflow ]);
+      ignore (Execution.activate run [ child_started 1L; child_started 2L ]);
+      expect "same-batch failure survives cancellation"
+        [ Cancel_child_workflow { seq = 2L; reason = "cancelled by workflow" };
+          Fail_workflow failure ]
+        (Execution.activate run jobs))
+    [ [ failed; Cancel_workflow ]; [ Cancel_workflow; failed ] ]
 
 (** A mixed run exercises ordering across the two operation tables. Neither
     abandoned operations nor local work participates in the wait. A successful
