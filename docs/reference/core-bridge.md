@@ -1476,7 +1476,23 @@ the lanes run, because polls in flight and Core's follow-up evictions publish
 new tasks until each lane sees `ShutDown`. Each identity leaves the ledger
 before its Core completion is awaited, and no tombstone is written, so a
 same-run eviction that answers a failed workflow task is admitted and
-acknowledged. The drain is bounded by `WORKER_SHUTDOWN_DRAIN_TIMEOUT` (90 s,
+acknowledged. After both language poll lanes stop, live workers also wait for the fixed
+workflow and remote-activity suppliers to regain all their permits. The
+suppliers and capacities are exactly those used by Core; making its implicit
+fixed tuner explicit lets the bridge observe reservations without owning a
+poll or changing concurrency. Core `8fe478ee` can end its workflow processing
+stream before graceful server polls finish, and can end its remote-activity
+stream on the first empty shutdown response. Those background polls still
+own reservations. Entering Core's finalizer then can exceed its five-second
+permit check and panic, especially after a transport outage on Temporal 1.33
+(#1473). Waiting for those reservations belongs to the existing drain bound,
+not to a longer Core safety timeout. Local activities are excluded from this
+extra wait: Core retains their idle reservation until its finalizer drops the
+local-activity input stream. The completion window still uses the original
+workflow capacity, and validation-failure cleanup retains the same observer
+in its background release task.
+
+The drain is bounded by `WORKER_SHUTDOWN_DRAIN_TIMEOUT` (90 s,
 above one server long poll); on timeout the unjoined lanes stay owned by the
 graph, the ledger is marked as having lost a lease, and the call returns a
 worker failure so runtime close disposes the worker. Core finalization then
