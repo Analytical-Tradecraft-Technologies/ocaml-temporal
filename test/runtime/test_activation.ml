@@ -1788,8 +1788,14 @@ let test_cancel_during_group_start () =
   let open Activation in
   let policy = Temporal.Workflow.Propagate_until_child_failure in
   ignore (cancel_siblings ~pending:[ 2L ] ~closing:true policy);
-  ignore (cancel_siblings ~pending:[ 2L ] Temporal.Workflow.Propagate);
+  let ordinary = cancel_siblings ~pending:[ 2L ] Temporal.Workflow.Propagate in
   let success = Ok (payload "done") in
+  expect "ordinary propagation retains the pending child" []
+    (Execution.activate ordinary [ Resolve_child_workflow { seq = 1L; result = success } ]);
+  expect "late start alone does not complete ordinary cancellation" []
+    (Execution.activate ordinary [ child_started 2L ]);
+  expect "ordinary cancellation closes on the final result" [ Cancel_workflow_execution ]
+    (Execution.activate ordinary [ Resolve_child_workflow { seq = 2L; result = success } ]);
   let requested = Resolve_child_workflow { seq = 3L; result = success } in
   let activity = Resolve_activity { seq = 4L; result = success } in
   let mixed = cancel_siblings ~mixed:true ~pending:[ 1L ] policy in

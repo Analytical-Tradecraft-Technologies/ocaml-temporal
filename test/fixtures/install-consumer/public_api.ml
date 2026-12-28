@@ -588,7 +588,7 @@ let _workflow_implementation :
     ('input, 'output) T.Workflow.implementation option =
   T.Workflow.implementation
 
-(** Both cancellation policies must be available to an installed consumer. *)
+(** All cancellation policies must be available to an installed consumer. *)
 let _workflow_cancellation_policies : T.Workflow.cancellation_policy list =
   [ T.Workflow.Immediate; T.Workflow.Propagate; T.Workflow.Propagate_until_child_failure ]
 

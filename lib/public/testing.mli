@@ -391,7 +391,8 @@ val update :
   ('update_output, Error.t) result
 
 (** Requests cancellation and runs the workflow until it closes or blocks.
-    With [Workflow.Propagate], {!result} can still be waiting for operations
+    With [Workflow.Propagate] or [Workflow.Propagate_until_child_failure],
+    {!result} can still be waiting for operations
     to settle before reporting the [Cancelled] outcome. *)
 val cancel : ('input, 'output) handle -> (unit, Error.t) result
 
