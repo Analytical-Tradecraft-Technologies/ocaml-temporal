@@ -19,6 +19,7 @@ mod sync;
 mod telemetry;
 #[doc(hidden)]
 pub mod worker_bridge;
+mod worker_slots;
 #[doc(hidden)]
 pub mod workflow_completions;
 pub mod workflow_protocol;

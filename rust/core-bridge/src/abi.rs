@@ -2779,7 +2779,8 @@ impl Runtime {
         let worker_namespace = config.namespace.clone();
         // The async heartbeat throttle uses the settings handed to Core.
         let heartbeat_intervals = config.tuning.heartbeat_intervals()?;
-        let worker_config = config.into_core()?;
+        let mut worker_config = config.into_core()?;
+        let slots = crate::worker_slots::WorkerSlots::install(&mut worker_config);
         let core = self.core.as_ref().ok_or_else(runtime_closed)?;
         let handle = core.tokio_handle();
         let worker = {
@@ -2807,7 +2808,10 @@ impl Runtime {
             // forever (issue #770).
             // `block_on` supplies the runtime context Core's shutdown
             // initiation needs to spawn its deregistration task.
-            handle.block_on(crate::worker_bridge::release_unvalidated_worker(worker));
+            handle.block_on(crate::worker_bridge::release_unvalidated_worker_with_slots(
+                worker,
+                Some(slots),
+            ));
             return Err(Failure {
                 status: STATUS_WORKER,
                 // Validation performs Core/Server work, so its diagnostic is
@@ -2815,7 +2819,7 @@ impl Runtime {
                 message: "Temporal workflow worker validation failed".to_owned(),
             });
         }
-        self.worker = Some(PollLanes::start(worker, &handle));
+        self.worker = Some(PollLanes::start_with_slots(worker, &handle, slots));
         self.worker_namespace = Some(worker_namespace);
         self.heartbeat_intervals = heartbeat_intervals;
         Ok(Vec::new())
@@ -7098,6 +7102,10 @@ mod worker_shutdown_drain_timeout;
 #[cfg(test)]
 #[path = "../tests/support/fatal_workflow_poll_shutdown.rs"]
 mod fatal_workflow_poll_shutdown;
+
+#[cfg(test)]
+#[path = "../tests/support/graceful_poll_shutdown.rs"]
+mod graceful_poll_shutdown;
 
 /// SDK name reported to Temporal as the `client-name` RPC header and recorded
 /// in `WorkflowTaskCompleted.sdk_metadata`. Core would otherwise attribute

@@ -385,12 +385,24 @@ const POLL_ERROR_BACKOFF: Duration = Duration::from_millis(10);
 /// background; it ends only when finalization finishes or the runtime itself
 /// is shut down. Must run inside the worker's Tokio runtime.
 pub async fn release_unvalidated_worker(worker: Worker) {
+    release_unvalidated_worker_with_slots(worker, None).await;
+}
+
+/// Validation-failure release with the live worker's fixed-slot observer.
+/// The background owner waits for poll reservations before Core finalization.
+pub(crate) async fn release_unvalidated_worker_with_slots(
+    worker: Worker,
+    slots: Option<Arc<crate::worker_slots::WorkerSlots>>,
+) {
     let release = tokio::spawn(async move {
         worker.initiate_shutdown();
         tokio::join!(
             drain_unvalidated_workflow_polls(&worker),
             drain_unvalidated_activity_polls(&worker)
         );
+        if let Some(slots) = slots {
+            slots.drained().await;
+        }
         worker.finalize_shutdown().await;
     });
     // Elapsing only stops waiting: the spawned task keeps the worker and still
@@ -1234,6 +1246,8 @@ fn wait_any_lane(
 /// mailbox.
 pub struct PollLanes {
     worker: Arc<Worker>,
+    /// Fixed suppliers whose background poll reservations must drain too.
+    slots: Option<Arc<crate::worker_slots::WorkerSlots>>,
     ledger: Arc<Mutex<TaskLedger>>,
     workflow_ready: mpsc::UnboundedReceiver<ReadyTask<WorkflowActivation>>,
     activity_ready: mpsc::UnboundedReceiver<ReadyTask<ActivityTask>>,
@@ -1351,7 +1365,17 @@ impl PollLanes {
     /// running, which the OCaml owner treats as a lifecycle error.
     pub fn start(worker: Worker, handle: &tokio::runtime::Handle) -> Self {
         let (workflow, activity) = poll_lanes_for(&worker.get_config().task_types);
-        Self::start_lanes(worker, handle, workflow, activity, false)
+        Self::start_lanes(worker, handle, workflow, activity, false, None)
+    }
+
+    /// Starts a live worker while retaining its fixed-slot shutdown observer.
+    pub(crate) fn start_with_slots(
+        worker: Worker,
+        handle: &tokio::runtime::Handle,
+        slots: Arc<crate::worker_slots::WorkerSlots>,
+    ) -> Self {
+        let (workflow, activity) = poll_lanes_for(&worker.get_config().task_types);
+        Self::start_lanes(worker, handle, workflow, activity, false, Some(slots))
     }
 
     /// Starts only the workflow poll loop for a replay worker.
@@ -1363,7 +1387,7 @@ impl PollLanes {
     /// worker failure. The shared ledger and readiness machinery remain the
     /// same as the live-worker path.
     pub fn start_workflow_only(worker: Worker, handle: &tokio::runtime::Handle) -> Self {
-        Self::start_lanes(worker, handle, true, false, true)
+        Self::start_lanes(worker, handle, true, false, true, None)
     }
 
     /// Builds the guarded lanes shared by live and workflow-only replay
@@ -1380,6 +1404,7 @@ impl PollLanes {
         start_workflow_lane: bool,
         start_activity_lane: bool,
         close_absent: bool,
+        slots: Option<Arc<crate::worker_slots::WorkerSlots>>,
     ) -> Self {
         // A live worker windows its completions by the workflow work Core may
         // hand it at once: its workflow-task slots, plus one activation per
@@ -1387,9 +1412,16 @@ impl PollLanes {
         // keeps its synchronous completion contract and no window.
         let completion_capacity = (!close_absent).then(|| {
             let config = worker.get_config();
-            config
-                .max_outstanding_workflow_tasks
-                .unwrap_or(MAX_WORKFLOW_COMPLETION_CAPACITY)
+            slots
+                .as_ref()
+                .map_or_else(
+                    || {
+                        config
+                            .max_outstanding_workflow_tasks
+                            .unwrap_or(MAX_WORKFLOW_COMPLETION_CAPACITY)
+                    },
+                    |slots| slots.workflow_capacity(),
+                )
                 .saturating_add(config.max_cached_workflows)
         });
         let worker = Arc::new(worker);
@@ -1431,6 +1463,7 @@ impl PollLanes {
         );
         Self {
             worker,
+            slots,
             ledger,
             workflow_ready,
             activity_ready,
@@ -1711,6 +1744,9 @@ impl PollLanes {
         // safety property and must be released even if the caller skips a
         // redundant post-join force-completion pass.
         lock(&self.ledger).clear_dispose_retired();
+        if let Some(slots) = &self.slots {
+            slots.drained().await;
+        }
         first_error.map_or(Ok(()), Err)
     }
 
@@ -1837,6 +1873,11 @@ impl PollLanes {
     /// rather than a duplicate. A pure eviction is acknowledged empty and
     /// every other task is failed; see [`retire_workflow_in_core`].
     ///
+    /// After the lane joins, live workers also await background workflow and
+    /// remote-activity poll reservations through their fixed slot observer.
+    /// Core can end a language poll stream before those server polls finish
+    /// (#1473); this wait shares the drain deadline below.
+    ///
     /// On success both lane handles are consumed and the ledger is empty, so
     /// the caller may finalize. On [`ShutdownDrainError::TimedOut`] the
     /// unjoined handles stay owned by `self` and the ledger is marked as
@@ -1921,6 +1962,9 @@ impl PollLanes {
         // between the final wait and each lane's exit.
         self.retire_visible_for_shutdown(retirement).await;
         lock(&self.ledger).clear_dispose_retired();
+        if let Some(slots) = &self.slots {
+            slots.drained().await;
+        }
         first_error.map_or(Ok(()), Err)
     }
 
@@ -2650,6 +2694,7 @@ impl PollLanes {
         }
         let Self {
             worker,
+            slots,
             ledger,
             workflow_ready,
             activity_ready,
@@ -2674,6 +2719,7 @@ impl PollLanes {
             Err(worker) => Err((
                 Self {
                     worker,
+                    slots,
                     ledger,
                     workflow_ready,
                     activity_ready,

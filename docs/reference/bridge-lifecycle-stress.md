@@ -491,6 +491,17 @@ and the worker is finalized. The `DETACHED` path of the bounded releases is
 covered by `runtime_release_bound.rs` with held blocking-pool work instead.
 See [Core bridge](core-bridge.md) for the shutdown protocol.
 
+### Graceful long-poll reservation drain (#1473)
+
+`rust/core-bridge/tests/support/graceful_poll_shutdown.rs` uses Core's callback
+transport to advertise graceful poll shutdown, then holds already-started
+workflow and activity poll responses until six seconds after `ShutdownWorker`.
+It exercises both workflow-only and mixed workers with the production fixed
+slot observer. The bridge must wait for the reservations within its drain
+bound and Core finalization must succeed. Without the observer, the
+workflow-only case reaches Core's five-second permit panic. No Temporal
+container, network fault timing, or altered Core source is needed.
+
 ## What each tool observes
 
 | Component | Rust stress | Rust concurrent stress | Rust live concurrent stress | OCaml GC stress | OCaml multi-Domain stress | `test/bridge/test_abi.sh` |

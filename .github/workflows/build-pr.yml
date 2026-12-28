@@ -176,7 +176,7 @@ jobs:
     # own timeout and the always() evidence uploads after it still run before
     # the job is killed (test/smoke/test_temporal_compose_config.sh checks
     # this).
-    timeout-minutes: 91
+    timeout-minutes: 96
     env:
       # Keep this as one explicit compatibility lane because it starts the
       # complete PostgreSQL/Temporal stack and two OCaml processes.
@@ -253,10 +253,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Recover the same workflow runs after task failures
-        # Independent of the seven existing controllers; any failed
-        # assertion fails this job after retaining this gate's evidence.
+        # Include cold Docker pulls/builds: the five-minute limit killed a
+        # successful task-failure run after image preparation used most of it.
+        # Assertions still fail this job and retain this gate's evidence.
         if: matrix.shard == 'baseline'
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: make test-temporal-task-failure-live
       - name: Retain exact-run task failure recovery evidence
         if: always() && matrix.shard == 'baseline'
