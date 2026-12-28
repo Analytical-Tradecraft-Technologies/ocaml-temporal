@@ -511,7 +511,7 @@ require_master_smoke_text() {
   fi
 }
 require_master_smoke_text 'make test-temporal-live-ci'
-require_master_smoke_text 'timeout-minutes: 91'
+require_master_smoke_text 'timeout-minutes: 96'
 require_master_smoke_text 'TEMPORAL_LIVE_CI_SHARD: ${{ matrix.shard }}'
 require_master_smoke_text 'fail-fast: false'
 # The live controllers run as parallel shards. The matrix must list exactly
