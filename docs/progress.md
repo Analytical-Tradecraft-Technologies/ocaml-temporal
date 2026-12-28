@@ -30,6 +30,15 @@ order, wait conditions and same-activation races. The [read-only cases](../test/
 check the setter in queries and validators. These are runtime tests, with
 no live-server qualification implied.
 
+## 2026-12-28 Explicit failure forwarding
+
+A workflow can return [`Error.forward`](reference/workflow-failures.md)
+to preserve a received activity or child failure and its causes. The
+[native translation tests](../test/runtime/test_native_execution.ml)
+check that the default encoding stays unchanged and mutable details are
+copied. The [simulator tests](../test/unit/test_testing_timeouts.ml) check
+workflow retry decisions and the timeout details visible to the parent.
+
 ## 2026-10-17: v1 policy and qualification docs reconciled with merged work (#489, #514)
 
 This is a documentation-only correction; the v1 support policy's approval

@@ -239,6 +239,12 @@ let greet_or_explain input =
       Ok ("The greeting could not be created: " ^ Temporal.Error.message error)
 ```
 
+If a caller needs the original cause chain, use
+[`Temporal.Error.forward`](../reference/workflow-failures.md#forwarding-a-failure)
+on the error from a failed activity or child workflow. This can expose
+sensitive details in workflow history and change which failures trigger
+a workflow retry.
+
 Exceptions are reserved for programmer defects and broken internal invariants.
 The worker boundary catches an unexpected exception and reports a structured
 failure; workflow code should not use exceptions as its ordinary branch or

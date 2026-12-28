@@ -22,8 +22,10 @@ type category =
   | `Workflow ]
 
 (** The information application code can inspect about an SDK error.
-    [non_retryable] records whether Temporal should avoid retrying the failure.
-    [details] contains any additional raw Temporal payloads supplied with it.
+    [non_retryable] describes the failed operation. It can reflect an
+    exhausted activity retry policy even when a workflow returning
+    {!forward} can still retry. [details] contains any additional raw
+    Temporal payloads supplied with it.
     [error_type] is the application-defined failure type, Temporal's
     [ApplicationFailureInfo.type]; see {!make} and {!val-error_type}. *)
 type view = {
@@ -63,16 +65,17 @@ type timeout_type =
     - [`Other]: any other layer, such as a workflow reset, a Nexus handler
       error, or a failure kind a newer server introduced.
 
-    The origin is never transmitted: an error an activity or workflow returns
-    is sent to Temporal with only its category, message, retryability,
-    details and type. *)
+    The classification itself is never transmitted. A workflow may use
+    {!forward} to preserve the received failure that determined it. *)
 type origin =
   [ `Application | `Timeout of timeout_type | `Server | `Cancelled | `Terminated | `Other ]
 
 (** A failure returned by SDK operations through [result]. Expected failures,
     such as an activity error, cancellation, timeout, or invalid payload, are
-    represented by this type rather than exceptions. *)
-type t
+    represented by this type rather than exceptions. Its type identity is
+    shared with the package-private base library so runtime adapters can
+    retain a failure without exposing its representation. *)
+type t = Temporal_base.Error.t
 
 (** Constructs a structured error at an application-facing boundary. Most
     callers should prefer the more specific [codec] or [defect] helpers, but
@@ -105,6 +108,31 @@ val make :
   unit ->
   t
 
+(** [forward error] asks a workflow failing with this error to return the
+    original failure from a failed activity or child workflow. For example:
+
+    {[
+      Temporal.Activity.execute charge input
+      |> Result.map_error Temporal.Error.forward
+    ]}
+
+    This preserves the received wrapper, cause chain, retry states, encoded
+    attributes, stack traces and payloads in the workflow's failure history.
+    Consider whether these details may be disclosed to the workflow's callers.
+    Temporal evaluates workflow retries against the outer failure. An
+    exhausted activity or a nested non-retryable application failure does
+    not by itself prevent a workflow retry.
+
+    By default the workflow emits a new application failure using the error's
+    message, retryability, details and type. Use {!make} to replace these
+    fields, which also discards the original failure. [forward] leaves the
+    original value and its view unchanged and may be applied repeatedly.
+    It has no effect on locally constructed errors, child start rejections
+    or cancellation results. Only terminal workflow failures honor it.
+    Activity failures, query answers, update rejections and workflow task
+    failures keep their usual encoding. *)
+val forward : t -> t
+
 (** Returns all publicly inspectable fields of an error. Detail payloads are
     copied, so mutating bytes in the returned view cannot change the error or a
     later view. *)
@@ -132,7 +160,7 @@ val error_type : t -> string option
     server failure without reading {!val-message}:
 
     {[
-      match Temporal.Activity.execute charge ~input with
+      match Temporal.Activity.execute charge input with
       | Ok receipt -> Ok receipt
       | Error error -> (
           match Temporal.Error.origin error with

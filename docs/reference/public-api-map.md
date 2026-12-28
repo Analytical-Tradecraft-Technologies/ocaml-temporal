@@ -139,7 +139,8 @@ for those rules.
   failures. Use `Error.view`, `Error.kind`, and `Error.message` for stable
   inspection, and `Error.origin` (with `Error.timeout_type` and
   `Error.last_heartbeat_details`) to tell a received timeout, application,
-  or server failure apart ([workflow failures](workflow-failures.md)).
+  or server failure apart. Use [`Error.forward`](workflow-failures.md#forwarding-a-failure)
+  to fail the workflow with the cause chain received from an activity or child.
   Exceptions are for programmer defects or violated internal
   invariants, not normal Temporal outcomes.
 - `Temporal.Result_syntax` supplies ordinary `result` composition. It does

@@ -153,6 +153,11 @@ exact-run live recovery gates. This is a prerequisite for broad fault and
 conformance qualification; passing the bounded recovery fixture does not claim
 those later qualification gates complete.
 
+For [failure forwarding](reference/workflow-failures.md#forwarding-a-failure),
+the native adapter tests cover the workflow command boundary. Live
+qualification should also check the cause chain a client receives and the
+workflow retry decision when a nested application failure is non-retryable.
+
 The child-workflow API now exposes explicit task queues and parent-close policies
 through the public runtime and bilateral Core bridge. Focused deterministic and
 protocol tests qualify these options; live cross-queue routing and parent-close

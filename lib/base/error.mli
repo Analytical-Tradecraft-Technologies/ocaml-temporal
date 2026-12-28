@@ -58,6 +58,22 @@ val make :
   unit ->
   t
 
+(** Opaque failure snapshots defined by the runtime. Constructors must
+    retain only owned, immutable data, never a live activation or execution. *)
+type received_failure = ..
+
+(** [with_failure failure error] records the failure underlying an activity
+    or child resolution. It does not select the failure for forwarding. *)
+val with_failure : received_failure -> t -> t
+
+(** Selects a received failure for terminal workflow failure, idempotently.
+    Errors made locally are unchanged. *)
+val forward : t -> t
+
+(** Returns the original failure only after [forward]. Its contents belong
+    to the error and must be copied before exposing mutable buffers. *)
+val forwarded_failure : t -> received_failure option
+
 (** Returns all fields that application code may inspect. Detail payloads are
     copied, so mutating bytes in the returned view cannot change the error or a
     later view. *)

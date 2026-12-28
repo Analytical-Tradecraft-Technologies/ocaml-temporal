@@ -31,14 +31,22 @@ type timeout_type =
 type origin =
   [ `Application | `Timeout of timeout_type | `Server | `Cancelled | `Terminated | `Other ]
 
-(** The inspectable [view] plus the structural facts about a failure received
-    from Temporal that [view] does not carry (#1143). Neither extra field is
-    ever transmitted: an error sent to Temporal carries only its category,
-    message, retryability, details and type. *)
+(** The runtime owns the representations of received failures. Keeping their
+    constructors there lets the base library remain independent of the wire
+    protocol and lets the test environment model a wrapper without inventing
+    history event IDs. *)
+type received_failure = ..
+
+(** Only an explicit [forward] selects the retained failure. Reconstructing
+    an error with [make], even from a received view, starts fresh. *)
+type forwarding = Local | Received of received_failure | Forward of received_failure
+
+(** The public facts and private provenance of one immutable error. *)
 type t = {
   fields : view;
   origin : origin option;
   last_heartbeat_details : Payload.t list;
+  forwarding : forwarding;
 }
 
 (** Copies one detail payload so [make] never aliases a caller's mutable
@@ -97,7 +105,24 @@ let make ?(non_retryable = false) ?error_type ?(details = []) ?origin
       };
     origin;
     last_heartbeat_details = List.map copy_detail last_heartbeat_details;
+    forwarding = Local;
   }
+
+(** Attaches the owned snapshot of a newly resolved operation. A parent
+    must opt in again even if its child forwarded a failure. *)
+let with_failure failure error = { error with forwarding = Received failure }
+
+(** Selects the original failure for a terminal workflow failure only. *)
+let forward error =
+  match error.forwarding with
+  | Received failure -> { error with forwarding = Forward failure }
+  | Local | Forward _ -> error
+
+(** Exposes a selected snapshot only to the runtime that owns it. *)
+let forwarded_failure error =
+  match error.forwarding with
+  | Forward failure -> Some failure
+  | Local | Received _ -> None
 
 (** Returns a detached public view. Detail bytes stay mutable for application
     decoders, so copy them before crossing the abstract error boundary rather

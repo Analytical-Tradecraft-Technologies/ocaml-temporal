@@ -1,6 +1,5 @@
-(** Owns the structured errors returned by the public API. The representation is
-    intentionally hidden by [error.mli]; private adapters copy this view into
-    the native/base representation at the transport boundary. *)
+(** The public error shares an abstract, immutable value with the runtime.
+    Only the public view and payload types cross the application boundary. *)
 type category =
   [ `Activity
   | `Bridge
@@ -28,70 +27,50 @@ type timeout_type =
 type origin =
   [ `Application | `Timeout of timeout_type | `Server | `Cancelled | `Terminated | `Other ]
 
-(** The inspectable [view] plus the received-failure facts of #1143, which are
-    never transmitted to Temporal. *)
-type t = {
-  fields : view;
-  origin : origin option;
-  last_heartbeat_details : Payload.t list;
-}
+(** Sharing the abstract value preserves a received failure through result
+    and future adapters without exposing its private representation. *)
+type t = Temporal_base.Error.t
 
-let copy_detail (payload : Payload.t) : Payload.t =
+(** The base constructor snapshots each payload and its accessors return
+    fresh copies. These record conversions need no second copy of the data. *)
+let base_detail (payload : Payload.t) : Temporal_base.Payload.t =
+  { metadata = payload.metadata; data = payload.data }
+
+(** Converts a detached detail returned by the base error. *)
+let public_detail (payload : Temporal_base.Payload.t) : Payload.t =
+  { metadata = payload.metadata; data = payload.data }
+
+(** A fresh error carries no received failure, even if all the fields came
+    from an earlier view. *)
+let make ?non_retryable ?error_type ?details ?origin ?last_heartbeat_details
+    ~category ~message () =
+  Temporal_base.Error.make ?non_retryable ?error_type
+    ?details:(Option.map (List.map base_detail) details) ?origin
+    ?last_heartbeat_details:(Option.map (List.map base_detail) last_heartbeat_details)
+    ~category ~message ()
+
+(** Projects the stable application-facing fields, leaving the original
+    failure available for an explicit [forward]. *)
+let view error =
+  let fields = Temporal_base.Error.view error in
   {
-    Payload.metadata = List.map (fun (key, value) -> (key, value)) payload.metadata;
-    data = Bytes.copy payload.data;
+    category = fields.category;
+    message = fields.message;
+    non_retryable = fields.non_retryable;
+    details = List.map public_detail fields.details;
+    error_type = fields.error_type;
   }
 
-(** Uses the base error's normalization so a type accepted here can always be
-    copied into the base representation by [Error_private.to_base] without
-    raising there. *)
-let normalize_error_type = Temporal_base.Error.normalize_error_type
+let forward = Temporal_base.Error.forward
+let kind = Temporal_base.Error.kind
+let message = Temporal_base.Error.message
+let error_type = Temporal_base.Error.error_type
+let origin = Temporal_base.Error.origin
+let timeout_type = Temporal_base.Error.timeout_type
 
-(** Creates an error with the common defaults: retryable, untyped and without
-    details. Detail payloads are deep-copied so later mutation of a caller's
-    [bytes] cannot change an error already retained by the SDK. *)
-let make ?(non_retryable = false) ?error_type ?(details = []) ?origin
-    ?(last_heartbeat_details = []) ~category ~message () =
-  {
-    fields =
-      {
-        category;
-        message;
-        non_retryable;
-        details = List.map copy_detail details;
-        error_type = normalize_error_type error_type;
-      };
-    origin;
-    last_heartbeat_details = List.map copy_detail last_heartbeat_details;
-  }
+(** Returns detached heartbeat payloads, separate from application details. *)
+let last_heartbeat_details error =
+  List.map public_detail (Temporal_base.Error.last_heartbeat_details error)
 
-(** Returns a detached public view. Detail bytes stay mutable for application
-    decoders, so copy them before crossing the abstract error boundary rather
-    than allowing one inspection to mutate the retained error. *)
-let view { fields; _ } = { fields with details = List.map copy_detail fields.details }
-
-let kind error =
-  match error.fields.category with
-  | `Activity -> "activity"
-  | `Bridge -> "bridge"
-  | `Cancelled -> "cancelled"
-  | `Child_workflow -> "child_workflow"
-  | `Codec -> "codec"
-  | `Defect -> "defect"
-  | `Nexus -> "nexus"
-  | `Terminated -> "terminated"
-  | `Timeout -> "timeout"
-  | `Update -> "update"
-  | `Workflow -> "workflow"
-
-let message error = error.fields.message
-let error_type error = error.fields.error_type
-let origin error = error.origin
-
-let timeout_type error =
-  match error.origin with Some (`Timeout timeout) -> Some timeout | Some _ | None -> None
-
-(** Copies the payloads as [view] does, for the same reason. *)
-let last_heartbeat_details error = List.map copy_detail error.last_heartbeat_details
-let codec ~message = make ~category:`Codec ~message ()
-let defect ~message = make ~non_retryable:true ~category:`Defect ~message ()
+let codec = Temporal_base.Error.codec
+let defect = Temporal_base.Error.defect

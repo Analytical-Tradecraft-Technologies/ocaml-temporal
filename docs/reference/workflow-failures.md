@@ -37,10 +37,10 @@ Without it the SDK sends the lowercase category name (`Error.kind`, here
 existed. Activity failures follow the same rule, and a retry policy's
 `non_retryable_error_types` is matched against this type (see the [durable
 operation policies](durable-operation-policies.md#retry-policy)). In the other
-direction, an error received from an activity, a child workflow, an update, or
-a client `wait` reports the type of the innermost application failure through
-`Error.error_type`, even when Temporal nests it under an activity or
-child-workflow wrapper; its category still describes the wrapper. Because
+direction, `Error.error_type` walks an error received from an activity,
+child workflow, update or client `wait` from the outside inward. It reports
+the type of the first application failure it finds, even under an activity
+or child-workflow wrapper. The category still describes the wrapper. Because
 that type was written by another SDK, worker or history, it is not held to
 `Error.make`'s rules: the SDK rewrites it deterministically so that it never
 raises (#1011). Malformed UTF-8 becomes U+FFFD, each ASCII control character
@@ -81,26 +81,70 @@ start-to-close, schedule-to-close and heartbeat timeouts in virtual time
 (#1160) and reports them in this shape: category `Activity`, origin
 `` `Timeout t ``, no application type, and the last heartbeat's details; a
 final application failure has origin `` `Application ``. Cancellations
-have origin `` `Cancelled ``. A child failure has origin `` `Cancelled ``
-when the child failed with a `Cancelled` error and `` `Application ``
-otherwise, because the native worker serializes a workflow failure without
-its error's origin (#1215). Its other
-virtual-deadline errors (an execute or result `?timeout`, a condition
-timeout) are created by the SDK, so their origin is `None`.
+have origin `` `Cancelled ``. By default a child failure has origin
+`` `Cancelled `` when the child failed with a `Cancelled` error and
+`` `Application `` otherwise (#1215). When a child forwards an activity
+failure, the simulated parent sees the activity's origin, application type
+and heartbeat details. The simulator has no wire failure or history event
+IDs. Other virtual-deadline errors (an execute or result `?timeout`, a
+condition timeout) are created by the SDK, so their origin is `None`.
 
 The official-SDK interoperability regression (`test/integration/sdk_interop`)
 exercises this shape across SDKs. A pinned Python SDK activity heartbeats
 and then outlives a start-to-close timeout set by the OCaml workflow. The
 workflow recognizes the timeout through `Error.timeout_type` and reads the
 Python heartbeat through `Error.last_heartbeat_details`. The Python and
-OCaml clients both decode what it forwards.
+OCaml clients both decode the timeout kind and heartbeat payloads that the
+workflow includes in a new `PricingTimedOut` application failure.
 
-Neither the origin nor the heartbeat details are transmitted: an error that
-an activity or workflow returns is sent with only its category, message,
-retryability, details and type. Otherwise the cause chain is not preserved as
-structure. Inbound causes appear in the error message, and outbound OCaml
-failures carry no `cause`. Every failure
-the SDK emits uses the source `"ocaml-temporal"`.
+## Forwarding a failure
+
+By default, returning `Error error` from a workflow after an activity or
+child workflow fails creates a new application failure. Its source is
+`"ocaml-temporal"`. Its message includes a bounded diagnostic of the causes,
+but the failure has no structured `cause`. The SDK sends the application
+type, retryability and details. The origin and heartbeat details are local
+observations.
+
+Use `Temporal.Error.forward` when the caller needs the cause chain.
+For example, if the activity times out, the client can still read the timeout
+kind and heartbeat payloads from the workflow failure.
+
+```ocaml
+let run_activity activity input =
+  Temporal.Activity.execute activity input
+  |> Result.map_error Temporal.Error.forward
+```
+
+The same pattern works with `Temporal.Child_workflow.execute ~id child input`.
+Each parent that wants to pass on the chain must call `Error.forward` on
+the error it receives. The returned error has the same public view. The
+original stays unchanged, and calling `forward` twice has the same effect
+as calling it once.
+
+Only a failed activity (remote or local) or a failed child execution carries
+a failure to forward. For cancellation, rejected child starts, errors built
+with `Error.make` and other errors, `forward` returns the error unchanged.
+Only the terminal workflow failure command uses the retained chain. Task
+failures, query answers, update responses and activity completions keep
+their usual encoding.
+
+**Check who can read the workflow history before forwarding.** The chain
+can contain sensitive messages, stack traces, worker identities, encoded
+attributes, application details and heartbeat payloads. Forwarding preserves
+the fields that survived [inbound conversion](core-protocol.md#inbound-degradation-of-server-valid-activations),
+including the received application type even if `Error.error_type` escapes
+it for display. To disclose only selected information, return a fresh
+`Error.make` with a safe message and details.
+
+## Workflow retries
+
+Temporal evaluates workflow retries against the top-level failure.
+When the outer failure is an activity or child wrapper, the workflow can
+retry even if the activity exhausted its attempts or the nested application
+failure matches `non_retryable_error_types` or sets `non_retryable`. To
+prevent the workflow itself from retrying, use `Error.make` with
+`~non_retryable:true`, as in the `OrderRejected` example above.
 
 `non_retryable=false` permits Temporal's configured workflow retry policy to
 start another run. It does not itself install a retry policy: pass one with

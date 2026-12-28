@@ -366,39 +366,23 @@ let saturating_add at offset =
     [ocaml_exception]. *)
 let native_dispatch_failure_type = "ocaml_temporal_native_activity"
 
-(** The [error_type] the native worker reports for a child-workflow failure
-    caused by [cause]. The native path sets it to the innermost Temporal
-    application failure's type ([Failure_diagnostic.application_failure_type]).
-    [Native_execution.protocol_failure] encodes a workflow failing with a
-    [Cancelled] error as a canceled failure, which carries no application
-    type, and every other error, a [Terminated]-category one included, as an
-    application failure typed by {!Error.application_failure_type}. (An
-    activity's error is always encoded as an application failure, so
-    activity failures always carry that type.) *)
-let child_error_type cause =
-  match (Error.view cause).category with
-  | `Cancelled -> None
-  | `Activity | `Bridge | `Child_workflow | `Codec | `Defect | `Nexus
-  | `Terminated | `Timeout | `Update | `Workflow ->
-      Some (Error.application_failure_type cause)
+(** The simulator has no wire failure or history event IDs. Its error
+    already holds the observable facts. A marker distinguishes a resolved
+    operation from a locally constructed error of the same category. *)
+type Error.received_failure += Simulated_wrapper
 
-(** The origin the native worker reports for a child failure caused by
-    [cause] (#1215). [Native_execution.protocol_failure] serializes a
-    workflow failure as a fresh, cause-less failure without the error's own
-    origin: a canceled failure for a [Cancelled] error and an application
-    failure for every other one. The parent classifies that first layer, so
-    an origin [cause] received (a timeout, say) is not forwarded. *)
-let child_origin cause =
-  match (Error.view cause).category with
-  | `Cancelled -> `Cancelled
-  | `Activity | `Bridge | `Child_workflow | `Codec | `Defect | `Nexus
-  | `Terminated | `Timeout | `Update | `Workflow ->
-      `Application
+(** Only the workflow failing with a forwarded wrapper changes how the
+    server interprets its error. An activity still emits an application
+    failure even if its callback returned a forwarded error. *)
+let forwards_wrapper error =
+  match Error.forwarded_failure error with
+  | Some Simulated_wrapper -> true
+  | None | Some _ -> false
 
 (** Wraps [cause] as the activity or child-workflow failure a workflow
     observes, mirroring the native worker's translation of Core's wrapper
     failure ([runtime_error_of_failure]): the new [category], the cause's
-    details, the innermost application type [error_type], and the given
+    details, the first application type [error_type], and the given
     retryability. Retryability is decided by the caller because it follows
     Temporal's retry state: an activity whose retries ended, or a child
     whose retry policy ended, is non-retryable, while a child without a
@@ -412,6 +396,25 @@ let wrap ?origin ?last_heartbeat_details ~category ~error_type ~non_retryable
   Error.make ~non_retryable ?error_type ~details:view.details ?origin
     ?last_heartbeat_details ~category
     ~message:(prefix ^ view.message) ()
+  |> Error.with_failure Simulated_wrapper
+
+(** Mirrors the failure a parent receives from a failed child. By default
+    the worker emits a fresh application or cancellation failure (#1215).
+    Forwarding instead preserves the origin, optional type and heartbeat
+    details from inside the wrapper. The new child wrapper itself must be
+    explicitly forwarded again by its parent. *)
+let child_failure ~prefix ~retries_exhausted error =
+  let view = Error.view error in
+  let non_retryable = retries_exhausted || view.non_retryable in
+  let child = wrap ~category:`Child_workflow ~non_retryable ~prefix in
+  if forwards_wrapper error then
+    child ?origin:(Error.origin error) ~error_type:view.error_type
+      ~last_heartbeat_details:(Error.last_heartbeat_details error) error
+  else if view.category = `Cancelled then
+    child ~origin:`Cancelled ~error_type:None error
+  else
+    child ~origin:`Application
+      ~error_type:(Some (Error.application_failure_type error)) error
 
 (** The error a workflow observes for a cancelled operation or run. Its
     origin is [`Cancelled], as the native worker classifies a received
@@ -650,12 +653,7 @@ let rec close_chain ?(cancelled = false) ?(retries_exhausted = false)
                 (wrap ~category:`Child_workflow ~origin:`Terminated
                    ~error_type:None ~non_retryable:true ~prefix error)
           | Error error ->
-              Error
-                (wrap ~category:`Child_workflow ~origin:(child_origin error)
-                   ~error_type:(child_error_type error)
-                   ~non_retryable:
-                     (retries_exhausted || (Error.view error).non_retryable)
-                   ~prefix error)
+              Error (child_failure ~prefix ~retries_exhausted error)
         in
         push_job environment parent
           (Activation.Resolve_child_workflow { seq; result })
@@ -967,12 +965,12 @@ let float_of_bits bits =
     [Cancelled] category is an ordinary failure here: the native worker
     treats it as a cancellation only when Core actually delivered one, and
     the engine never routes its own cancellations through this function.
-    [application] (default [true]) says [error] is an application failure;
-    a timeout is not, so the policy's non-retryable error types, which
-    name application failure types, do not apply to it. *)
-let retry_delay ?(application = true) environment policy ~attempt error =
-  let view = Error.view error in
-  if view.non_retryable then None
+    [application] says the outer failure is an application failure. Only
+    then do its non-retryable flag and the policy's type list apply. A
+    timeout or forwarded activity or child wrapper has neither, even when
+    the inner operation exhausted its own retries. *)
+let retry_delay ~application environment policy ~attempt error =
+  if application && (Error.view error).non_retryable then None
   else
     let initial, coefficient, maximum_interval, maximum_attempts, non_retryable =
       match (policy : Activation.retry_policy option) with
@@ -1100,7 +1098,10 @@ let finish environment run closure outcome =
            chain through [close_run] instead. *)
         close_chain environment chain outcome
     | Run_failed, Error error, (Some _ as policy) -> (
-        match retry_delay environment policy ~attempt:run.attempt error with
+        match
+          retry_delay ~application:(not (forwards_wrapper error)) environment
+            policy ~attempt:run.attempt error
+        with
         | Some delay_ms -> retry_run environment run ~delay_ms
         | None -> close_chain ~retries_exhausted:true environment chain outcome)
     | Run_cancelled, _, _ -> close_chain ~cancelled:true environment chain outcome

@@ -243,6 +243,15 @@ Activity.execute : ('i, 'o) Activity.t -> 'i -> ('o, Error.t) result
 
 Business failures that are part of a successful workflow contract belong in the encoded output type. An outer `Error Error.t` means the Temporal execution itself should fail or cancel. Unexpected OCaml exceptions are caught only at the worker defect boundary and converted to a structured, non-retryable workflow task or workflow failure with diagnostics.
 
+Forwarding a received activity or child failure is an explicit workflow
+decision. Propagating every cause automatically would change how workflow
+retry policies match existing errors and could expose sensitive diagnostics
+to callers. The runtime retains a private snapshot on the error so
+[`Error.forward`](../reference/workflow-failures.md#forwarding-a-failure)
+can select the received failure without reconstructing it from a public
+view or keeping native state alive. Only the workflow failure command
+uses that selection.
+
 ### 6.7 Signals, queries, and updates
 
 Signals, queries, and updates are separately typed definitions with codecs:

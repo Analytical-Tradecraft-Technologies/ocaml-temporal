@@ -309,6 +309,10 @@ type ('input, 'output) handle
       same, and the parent observes a [Child_workflow] failure with that
       origin. [task_timeout] is only reported by [Workflow.info].
     - [retry_policy] retries a failed or timed-out run as a server does.
+      If the workflow uses {!Error.forward}, the failed operation's retry
+      state and nested application type do not stop workflow retries.
+      A parent observes the forwarded origin and heartbeat details. The
+      simulator models these effects without constructing a wire failure.
 
     The timeouts are validated as {!Client.start} validates them. *)
 val start :

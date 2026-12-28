@@ -192,7 +192,7 @@ let copy_protocol_payload (value : Protocol.payload) : Protocol.payload =
 (** Copies payload lists while retaining their order. *)
 let copy_payloads values = List.map copy_protocol_payload values
 
-(** Deep-copies a protocol failure so continuation metadata cannot retain
+(** Deep-copies a protocol failure so errors and continuations never retain
     caller-owned payload bytes through encoded attributes, details, or causes. *)
 let rec copy_failure (value : Protocol.failure) : Protocol.failure =
   let info =
@@ -316,13 +316,19 @@ let is_null_protocol_payload (value : Protocol.payload) =
   | [ ("encoding", bytes) ] -> Bytes.equal bytes (Bytes.of_string "binary/null")
   | _ -> false
 
+(** An owned snapshot of the failure delivered by Core. The constructor
+    stays private to this adapter, which copies mutable payloads both when
+    retaining an activation result and when building a completion. *)
+type Temporal_base.Error.received_failure += Native_failure of Protocol.failure
+
 (** Converts one protocol failure to the broad typed error used by workflow
     futures. The error view retains the primary category, application and
-    cancellation details, and the innermost application failure type (so
+    cancellation details, and the first application failure type (so
     OCaml code can branch on a business error type raised by an activity or
     child in any SDK). The failure's origin and its heartbeat details, kept
     apart from [details], are recorded too (#1143), while the protocol's
-    richer recursive fields are included in its diagnostic. *)
+    richer recursive fields are included in its diagnostic. Only a failed
+    activity or child result can be forwarded by the workflow. *)
 let runtime_error_of_failure path ~category (failure : Protocol.failure) =
   let rec details_loop reversed = function
     | [] -> Ok (List.rev reversed)
@@ -336,12 +342,18 @@ let runtime_error_of_failure path ~category (failure : Protocol.failure) =
   in
   let non_retryable = Protocol.failure_non_retryable failure in
   let error_type = Failure_diagnostic.application_failure_type failure in
-  Ok
-    (Temporal_base.Error.make ~non_retryable ?error_type ~details
-       ~origin:(Failure_diagnostic.failure_origin failure)
-       ~last_heartbeat_details ~category
-       ~message:(Failure_diagnostic.failure_diagnostic failure)
-       ())
+  let error =
+    Temporal_base.Error.make ~non_retryable ?error_type ~details
+      ~origin:(Failure_diagnostic.failure_origin failure)
+      ~last_heartbeat_details ~category
+      ~message:(Failure_diagnostic.failure_diagnostic failure)
+      ()
+  in
+  match category with
+  | `Activity | `Child_workflow ->
+      let snapshot = Native_failure (copy_failure failure) in
+      Ok (Temporal_base.Error.with_failure snapshot error)
+  | _ -> Ok error
 
 (** Converts a protocol activity result while preserving the distinction between
     a successful empty result and a failure. *)
@@ -1265,7 +1277,14 @@ let command_to_protocol command =
       in
       Ok (Protocol.Complete_workflow { result })
   | Activation.Fail_workflow error ->
-      let* failure = protocol_failure "$.command.failure" error in
+      (* Only a terminal workflow failure honors [Error.forward]. The
+         original outer layer determines workflow retry behavior. Query,
+         update and task failures still use [protocol_failure]. *)
+      let* failure =
+        match Temporal_base.Error.forwarded_failure error with
+        | Some (Native_failure failure) -> Ok (copy_failure failure)
+        | None | Some _ -> protocol_failure "$.command.failure" error
+      in
       Ok (Protocol.Fail_workflow { failure })
   | Activation.Continue_as_new { workflow_type; input; memo; options } ->
       let* () = validate_identifier "$.command.workflow_type" workflow_type in
