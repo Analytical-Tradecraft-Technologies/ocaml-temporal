@@ -48,6 +48,7 @@ type forwarding =
 type t = {
   fields : view;
   origin : origin option;
+  direct_application_failure : bool;
   last_heartbeat_details : Payload.t list;
   forwarding : forwarding;
 }
@@ -107,13 +108,19 @@ let make ?(non_retryable = false) ?error_type ?(details = []) ?origin
         error_type = normalize_error_type error_type;
       };
     origin;
+    direct_application_failure = false;
     last_heartbeat_details = List.map copy_detail last_heartbeat_details;
     forwarding = Local;
   }
 
-(** Attaches the owned snapshot of a newly resolved operation. A parent
-    must opt in again even if its child forwarded a failure. *)
-let with_failure failure error = { error with forwarding = Received failure }
+(** Record the shape alongside the snapshot. Neither a local error with
+    the same origin nor a filtered replacement proves where its details
+    came from. A parent must opt in again to forward the new wrapper. *)
+let with_failure ?(direct_application_failure = false) failure error =
+  { error with direct_application_failure; forwarding = Received failure }
+
+(** Only the adapter resolving the operation can establish this fact. *)
+let is_direct_application_failure error = error.direct_application_failure
 
 (** Selects the original failure for a terminal workflow failure only. *)
 let forward error =

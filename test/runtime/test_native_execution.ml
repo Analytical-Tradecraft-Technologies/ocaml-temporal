@@ -711,7 +711,10 @@ let test_forward_failure_chain () =
     Temporal.Activity.remote ~name:"fetch" ~input:Temporal.Codec.unit ~output:Temporal.Codec.unit
   in
   let forwarded =
-    propagated_failure Temporal.Error.forward
+    propagated_failure (fun error ->
+        if not (Temporal.Error.is_direct_application_failure error) then
+          failwith "activity did not report its application failure directly";
+        Temporal.Error.forward error)
       ~invoke:(fun () -> Temporal.Activity.execute ~activity_id:"fetch-1" fetch ())
       ~resolve:(function
         | [ Protocol.Schedule_activity { seq; _ } ] ->
@@ -741,6 +744,29 @@ let test_forward_failure_chain () =
               Protocol.Resolve_child_workflow { seq; result = Protocol.Child_failed failure } ]
         | _ -> failwith "expected one child start")
   in
+  (* Inspect the actual child resolution before its terminal command.
+     A matching type or application origin alone cannot prove directness. *)
+  let check_direct label failure expected =
+    ignore (parent ~failure (fun error ->
+        (* Selecting the original for forwarding leaves the current view intact. *)
+        let check value =
+          if Temporal.Error.is_direct_application_failure value <> expected then
+            failwith ("unexpected direct application failure classification: " ^ label)
+        in
+        check error;
+        check (Temporal.Error.forward error);
+        let filtered = Temporal.Error.forward_filtered ~message:"offline" error in
+        if Temporal.Error.is_direct_application_failure filtered then
+          failwith "replacement diagnostics treated as received details";
+        error))
+  in
+  check_direct "direct child" { child with cause = Some application } true;
+  check_direct "forwarded activity" child false;
+  check_direct "missing cause" { child with cause = None } false;
+  check_direct "missing wrapper" application false;
+  check_direct "wrong operation" activity false;
+  let nested = { application with cause = Some application } in
+  check_direct "nested application" { child with cause = Some nested } false;
   let preserved =
     parent (fun error ->
         (* Application code owns this view, including its mutable detail bytes. *)
@@ -809,6 +835,7 @@ let test_forward_failure_chain () =
   (* A layer without failure info must not replace the retryable leaf
      with the outer activity's exhausted retry state. *)
   let absent = { activity with info = Protocol.Absent } in
+  check_direct "missing failure info" { child with cause = Some absent } false;
   let failure = { child with cause = Some { activity with cause = Some absent } } in
   (match parent ~failure (Temporal.Error.forward_filtered ~message:"offline") with
   | { cause = Some { cause = Some
@@ -825,6 +852,7 @@ let test_forward_failure_chain () =
         { scheduled_event_id = 7L; endpoint = "warehouse"; service = "stock";
           operation = "count"; operation_id = ""; operation_token = "private" } }
   in
+  check_direct "timeout" { child with cause = Some timeout } false;
   let failure = { child with cause = Some nexus } in
   let filtered_timeout =
     parent ~failure (fun error ->

@@ -249,7 +249,7 @@ let test_forwarded_child_retry () =
   let child_policy = policy ~non_retryable_error_types:[ "Unavailable" ] () in
   (* An explicit non-retryable error ends each activity after its first attempt.
      A retryable error instead consumes the two-attempt activity budget. *)
-  let run ~non_retryable map_error =
+  let run ~non_retryable ~direct map_error =
     let runs = ref [] in
     let activity =
       T.Activity.define ~name:"unavailable" ~input:T.Codec.int ~output:T.Codec.string
@@ -267,7 +267,16 @@ let test_forwarded_child_retry () =
     in
     let parent =
       probe "retry_parent" (fun () ->
-          T.Child_workflow.execute ~id:"child" ~retry_policy:child_policy child ())
+          let result =
+            T.Child_workflow.execute ~id:"child" ~retry_policy:child_policy child ()
+          in
+          (* The application type is identical in all three modes. Only a
+             child that emits a fresh failure reports it directly. *)
+          (match result with
+          | Error error when T.Error.is_direct_application_failure error <> direct ->
+              failwith "unexpected child application failure shape"
+          | _ -> ());
+          result)
     in
     let report, _ =
       run_probe ~children:[ T.Testing.workflow child ]
@@ -278,13 +287,15 @@ let test_forwarded_child_retry () =
       report;
     String.concat "," (List.rev_map string_of_int !runs)
   in
-  expect "exhausted activity" "1,1" (run ~non_retryable:false Fun.id);
-  expect "forwarded exhausted activity" "1,1,2,2" (run ~non_retryable:false T.Error.forward);
-  expect "non-retryable activity" "1" (run ~non_retryable:true Fun.id);
-  expect "forwarded non-retryable activity" "1,2" (run ~non_retryable:true T.Error.forward);
+  expect "exhausted activity" "1,1" (run ~non_retryable:false ~direct:true Fun.id);
+  expect "forwarded exhausted activity" "1,1,2,2"
+    (run ~non_retryable:false ~direct:false T.Error.forward);
+  expect "non-retryable activity" "1" (run ~non_retryable:true ~direct:true Fun.id);
+  expect "forwarded non-retryable activity" "1,2"
+    (run ~non_retryable:true ~direct:false T.Error.forward);
   let filter = T.Error.forward_filtered ~message:"offline" ~error_type:"Unavailable" in
-  expect "filtered exhausted activity" "1,1,2,2" (run ~non_retryable:false filter);
-  expect "filtered non-retryable activity" "1,2" (run ~non_retryable:true filter)
+  expect "filtered exhausted activity" "1,1,2,2" (run ~non_retryable:false ~direct:false filter);
+  expect "filtered non-retryable activity" "1,2" (run ~non_retryable:true ~direct:false filter)
 
 (** An ordinary final failure now carries the [`Application] origin, as the
     native worker classifies an activity's application failure. *)
@@ -296,7 +307,8 @@ let test_application_origin () =
             ~retry_policy:(retry_policy ~initial_ms:1_000L ~maximum_attempts:1 ())
             failing ()
         with
-        | Error error when T.Error.origin error = Some `Application -> Ok "application"
+        | Error error when T.Error.origin error = Some `Application
+                           && T.Error.is_direct_application_failure error -> Ok "application"
         | Error error -> Error error
         | Ok value -> Ok value)
   in

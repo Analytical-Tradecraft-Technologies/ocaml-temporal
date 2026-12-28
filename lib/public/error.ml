@@ -72,6 +72,10 @@ let kind = Temporal_base.Error.kind
 let message = Temporal_base.Error.message
 let error_type = Temporal_base.Error.error_type
 let origin = Temporal_base.Error.origin
+
+(** Check the received shape before decoding the view's combined details. *)
+let is_direct_application_failure = Temporal_base.Error.is_direct_application_failure
+
 let timeout_type = Temporal_base.Error.timeout_type
 
 (** Returns detached heartbeat payloads, separate from application details. *)

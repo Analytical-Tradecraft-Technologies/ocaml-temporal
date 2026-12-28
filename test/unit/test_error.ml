@@ -48,6 +48,14 @@ let () =
   assert (Temporal.Error.error_type typed = Some "InvalidInput");
   assert ((Temporal.Error.view typed).error_type = Some "InvalidInput");
   assert (Temporal.Error.kind typed = "activity");
+  (* Application code can supply every visible field of an operation
+     failure, but only a received operation establishes its shape. *)
+  let local =
+    Temporal.Error.make ~category:`Child_workflow ~origin:`Application
+      ~error_type:"InvalidInput" ~details:[ detail ] ~message:"bad input" ()
+  in
+  assert (not (Temporal.Error.is_direct_application_failure local));
+  assert (not (Temporal.Error.is_direct_application_failure (Temporal.Error.forward local)));
   assert (Temporal.Error.error_type error = None);
   assert (view.error_type = None);
   assert (

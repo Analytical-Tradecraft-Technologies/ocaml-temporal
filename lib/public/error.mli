@@ -192,6 +192,19 @@ val error_type : t -> string option
     for testing such branches). *)
 val origin : t -> origin option
 
+(** [is_direct_application_failure error] is true when a workflow receives
+    an activity or child workflow failure whose matching operation wrapper
+    has a single application cause with no further cause. Check this before
+    decoding [(view error).details] for that operation. {!val-origin} can
+    report [Some `Application] even when the view combines details from
+    several layers.
+
+    Local errors, missing or nested wrappers and errors with replacement
+    diagnostics from {!forward_filtered} return false. {!forward} preserves
+    the result locally. A parent receiving the forwarded chain sees another
+    child wrapper and gets false. *)
+val is_direct_application_failure : t -> bool
+
 (** Returns [Some t] exactly when {!val-origin} is [Some (`Timeout t)]. *)
 val timeout_type : t -> timeout_type option
 

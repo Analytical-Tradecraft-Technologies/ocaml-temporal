@@ -389,14 +389,16 @@ let forwards_wrapper error =
     retry policy inherits its cause's flag. [origin], when given, is the
     classification of the cause's first non-wrapper layer and
     [last_heartbeat_details] the heartbeat payloads a timeout layer
-    records, both kept apart from [details] (#1143). *)
-let wrap ?origin ?last_heartbeat_details ~category ~error_type ~non_retryable
-    ~prefix cause =
+    records, both kept apart from [details] (#1143). Only a fresh
+    application failure is direct. Forwarding adds another wrapper even
+    when the origin and application type stay the same. *)
+let wrap ?origin ?last_heartbeat_details ?(direct_application_failure = false)
+    ~category ~error_type ~non_retryable ~prefix cause =
   let view = Error.view cause in
   Error.make ~non_retryable ?error_type ~details:view.details ?origin
     ?last_heartbeat_details ~category
     ~message:(prefix ^ view.message) ()
-  |> Error.with_failure Simulated_wrapper
+  |> Error.with_failure ~direct_application_failure Simulated_wrapper
 
 (** Mirrors the failure a parent receives from a failed child. By default
     the worker emits a fresh application or cancellation failure (#1215).
@@ -413,7 +415,7 @@ let child_failure ~prefix ~retries_exhausted error =
   else if view.category = `Cancelled then
     child ~origin:`Cancelled ~error_type:None error
   else
-    child ~origin:`Application
+    child ~origin:`Application ~direct_application_failure:true
       ~error_type:(Some (Error.application_failure_type error)) error
 
 (** The error a workflow observes for a cancelled operation or run. Its
@@ -1496,6 +1498,7 @@ and settle_activity environment run seq request ~attempt outcome =
         resolve
           (Error
              (wrap ~category:`Activity ~non_retryable ~origin:`Application
+                ~direct_application_failure:true
                 ~error_type:(Some (Error.application_failure_type error))
                 ~prefix error))
       in
