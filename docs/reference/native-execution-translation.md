@@ -145,8 +145,10 @@ With `Error.forward_filtered`, the adapter rebuilds the activity and child
 wrappers from operation identifiers, event IDs and retry states. It clears
 worker identities and substitutes fixed wrapper messages. The first
 application cause receives the replacement diagnostics, default severity
-and no delay. Timeout kinds and server retryability survive without any
-deeper cause. The adapter never copies stack traces, encoded attributes or
+and no delay. As in the public failure origin, a Nexus operation or
+missing failure info defers to its cause. The filter omits those layers
+and any operation tokens. Timeout kinds and server retryability survive
+without any deeper cause. The adapter never copies stack traces, encoded attributes or
 heartbeat payloads into this command.
 
 ### Activity command defaults and options

@@ -882,8 +882,12 @@ let filtered_failure error received =
         { safe with info = Protocol.Canceled { identity = ""; details = [] } }
     | Protocol.Terminated _ ->
         { safe with info = Protocol.Terminated { identity = "" } }
-    | Protocol.Reset_workflow _ | Protocol.Absent
-    | Protocol.Nexus_operation _ | Protocol.Nexus_handler _ -> safe
+    | Protocol.Nexus_operation _ | Protocol.Absent ->
+        (* Match [failure_origin]: neither layer determines the cause.
+           Drop the wrapper (including any operation token), but preserve
+           the first meaningful cause and its independent retry flag. *)
+        (match failure.cause with Some cause -> rebuild cause | None -> safe)
+    | Protocol.Reset_workflow _ | Protocol.Nexus_handler _ -> safe
   in
   Ok (rebuild received)
 

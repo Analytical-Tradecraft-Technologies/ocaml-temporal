@@ -731,14 +731,14 @@ let test_forward_failure_chain () =
     Temporal.Workflow.remote ~name:"lookup" ~input:Temporal.Codec.unit ~output:Temporal.Codec.unit
   in
   (* Reuse the same history for each choice the parent can make. *)
-  let parent map_error =
+  let parent ?(failure = child) map_error =
     propagated_failure map_error
       ~invoke:(fun () -> Temporal.Child_workflow.execute ~id:"child-1" lookup ())
       ~resolve:(function
         | [ Protocol.Start_child_workflow { seq; _ } ] ->
             [ Protocol.Resolve_child_workflow_start
                 { seq; result = Protocol.Child_start_succeeded "child-run" };
-              Protocol.Resolve_child_workflow { seq; result = Protocol.Child_failed child } ]
+              Protocol.Resolve_child_workflow { seq; result = Protocol.Child_failed failure } ]
         | _ -> failwith "expected one child start")
   in
   let preserved =
@@ -791,6 +791,39 @@ let test_forward_failure_chain () =
         { info = Protocol.Application { type_name = "child_workflow"; details = []; _ };
           message = "offline"; _ }; _ }; _ } -> ()
   | _ -> failwith "default filter retained application details or type");
+  (* A layer without failure info must not replace the retryable leaf
+     with the outer activity's exhausted retry state. *)
+  let absent = { activity with info = Protocol.Absent } in
+  let failure = { child with cause = Some { activity with cause = Some absent } } in
+  (match parent ~failure (Temporal.Error.forward_filtered ~message:"offline") with
+  | { cause = Some { cause = Some
+        { info = Protocol.Application { non_retryable = false; _ }; _ }; _ }; _ } -> ()
+  | _ -> failwith "filter lost the retry flag behind an absent layer");
+  (* An operation token must not cross the boundary, but the public timeout
+     classification must agree with the filtered wire cause. *)
+  let timeout =
+    { application with info = Protocol.Timeout_failure
+        { timeout_type = Protocol.Timeout_heartbeat; last_heartbeat_details = [ detail ] } }
+  in
+  let nexus =
+    { application with cause = Some timeout; info = Protocol.Nexus_operation
+        { scheduled_event_id = 7L; endpoint = "warehouse"; service = "stock";
+          operation = "count"; operation_id = ""; operation_token = "private" } }
+  in
+  let failure = { child with cause = Some nexus } in
+  let filtered_timeout =
+    parent ~failure (fun error ->
+        let safe = Temporal.Error.forward_filtered ~message:"expired" error in
+        if Temporal.Error.origin safe <> Some (`Timeout `Heartbeat) then
+          failwith "filter changed the timeout origin";
+        safe)
+  in
+  let expected_timeout =
+    { expected with message = "expired"; info = Protocol.Timeout_failure
+        { timeout_type = Protocol.Timeout_heartbeat; last_heartbeat_details = [] } }
+  in
+  if filtered_timeout <> { sanitized_child with cause = Some expected_timeout } then
+    failwith "filter lost the timeout behind a Nexus operation";
   if parent Temporal.Error.forward <> child then failwith "filter mutated history";
   (match parent (fun error -> ignore (Temporal.Error.forward error); error) with
   | { source = "ocaml-temporal"; cause = None; encoded_attributes = None;
