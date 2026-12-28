@@ -271,6 +271,21 @@ the run still closes as cancelled. A child start acknowledgement alone
 does not release either wait. `Temporal.Testing` reports the child's outcome
 for both wait policies because it has no separate request acknowledgement.
 
+Use `Workflow.Propagate_until_child_failure` only when all children with
+`Wait_cancellation_completed` belong to one group. The runtime requests
+cancellation in the same order as `Propagate`. A successful child releases
+only its own wait. The first child error in the group, including cancellation,
+releases all remaining group waits. If a group member still lacks a start
+acknowledgement after the initial resolution pass, the runtime sends all
+requests but skips the group wait. A pending start can therefore cause the
+parent to close in the requesting task.
+
+Activity waits and child request acknowledgements still have to settle.
+A child that finishes in the activation requesting cancellation is already
+outside the group. Choose `Propagate` if every child must finish cleanup,
+since early parent closure can terminate a sibling under its parent-close
+policy. Update exhaustive matches on `cancellation_policy` for the new case.
+
 The setter emits no command, but propagation changes the commands emitted
 on cancellation. Use a [patch](workflow-patching.md) when adopting it for
 workflows that must replay histories recorded under the old behavior.

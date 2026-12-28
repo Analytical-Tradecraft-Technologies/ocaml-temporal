@@ -1637,12 +1637,12 @@ let test_cancel_and_evict () =
 (** Run a public parent with propagation enabled before it schedules any work.
     The body returns a string so the existing activity and child definitions
     can be awaited directly. *)
-let propagating_parent body =
+let propagating_parent ?(policy = Temporal.Workflow.Propagate) body =
   let parent =
     Temporal.Workflow.define ~name:"propagating_parent"
       ~input:Temporal.Codec.unit ~output:Temporal.Codec.string (fun () ->
         let open Temporal.Result_syntax in
-        let* () = Temporal.Workflow.set_cancellation_policy Temporal.Workflow.Propagate in
+        let* () = Temporal.Workflow.set_cancellation_policy policy in
         body ())
   in
   Execution.start parent ()
@@ -1717,6 +1717,118 @@ let test_propagate_waiting_child () =
     [ Cancel_workflow_execution ]
     (Execution.activate execution
        [ Resolve_child_workflow { seq = 1L; result = Error cancelled } ])
+
+(** Start two children that wait for cancellation completion. In mixed runs
+    a third child waits for request acceptance and an activity waits for
+    completion. Each resolution arrives after the cancellation command batch. *)
+let cancel_siblings ?(mixed = false) ?(pending = []) ?(closing = false) policy =
+  let execution =
+    propagating_parent ~policy (fun () ->
+        let open Temporal in
+        let start_child id cancellation_type =
+          Child_workflow.start ~id ~cancellation_type greeting_child "Ada"
+        in
+        let first = start_child "first" Child_workflow.Wait_cancellation_completed in
+        ignore (start_child "second" Child_workflow.Wait_cancellation_completed);
+        if mixed then begin
+          ignore (start_child "third" Child_workflow.Wait_cancellation_requested);
+          ignore (Activity.start ~cancellation_type:Activity.Wait_cancellation_completed
+                    greeting "Ada")
+        end;
+        Future.await first)
+  in
+  let open Activation in
+  let starts = Execution.activate execution [ Start_workflow ] in
+  expect "pending operations" (if mixed then 4 else 2) (List.length starts);
+  let children = if mixed then [ 1L; 2L; 3L ] else [ 1L; 2L ] in
+  let started = List.filter (fun seq -> not (List.mem seq pending)) children in
+  expect "sibling starts acknowledged" []
+    (Execution.activate execution (List.map child_started started));
+  let requests =
+    List.map (fun seq -> Cancel_child_workflow { seq; reason = "cancelled by workflow" })
+      children
+  in
+  let requests =
+    if mixed then requests @ [ Request_cancel_activity { seq = 4L } ] else requests
+  in
+  expect "all requests precede closure"
+    (if closing then requests @ [ Cancel_workflow_execution ] else requests)
+    (Execution.activate execution [ Cancel_workflow ]);
+  execution
+
+(** Only the opt-in policy releases an unresolved sibling on failure. Use
+    the same staggered results for both policies, including a late result
+    after the opt-in parent has already closed. *)
+let test_propagate_until_child_failure () =
+  let open Activation in
+  let cancelled =
+    Temporal_base.Error.make ~category:`Cancelled ~message:"child stopped" ()
+  in
+  let stopped = Resolve_child_workflow { seq = 2L; result = Error cancelled } in
+  let success = Ok (payload "done") in
+  let done_first = Resolve_child_workflow { seq = 1L; result = success } in
+  let close = [ Cancel_workflow_execution ] in
+  let ordinary = cancel_siblings Temporal.Workflow.Propagate in
+  expect "ordinary propagation retains sibling" []
+    (Execution.activate ordinary [ stopped ]);
+  expect "ordinary propagation waits for both" close
+    (Execution.activate ordinary [ done_first ]);
+  let policy = Temporal.Workflow.Propagate_until_child_failure in
+  let early = cancel_siblings policy in
+  expect "cancelled child releases sibling" close (Execution.activate early [ stopped ]);
+  expect "late sibling cannot close twice" [] (Execution.activate early [ done_first ]);
+  let successful = cancel_siblings policy in
+  expect "success retains sibling" [] (Execution.activate successful [ done_first ]);
+  expect "last success closes as cancelled" close
+    (Execution.activate successful [ Resolve_child_workflow { seq = 2L; result = success } ])
+
+(** A pending start releases only its own completion group. Even when
+    closing immediately, every cancellation command must precede closure. *)
+let test_cancel_during_group_start () =
+  let open Activation in
+  let policy = Temporal.Workflow.Propagate_until_child_failure in
+  ignore (cancel_siblings ~pending:[ 2L ] ~closing:true policy);
+  ignore (cancel_siblings ~pending:[ 2L ] Temporal.Workflow.Propagate);
+  let success = Ok (payload "done") in
+  let requested = Resolve_child_workflow { seq = 3L; result = success } in
+  let activity = Resolve_activity { seq = 4L; result = success } in
+  let mixed = cancel_siblings ~mixed:true ~pending:[ 1L ] policy in
+  expect "pending start preserves independent waits" [ Cancel_workflow_execution ]
+    (Execution.activate mixed [ requested; activity ]);
+  let independent = cancel_siblings ~mixed:true ~pending:[ 3L ] policy in
+  expect "pending request-only child retains group" []
+    (Execution.activate independent [ child_started 3L; requested; activity ]);
+  expect "both completion waits settle" [ Cancel_workflow_execution ]
+    (Execution.activate independent
+       [ Resolve_child_workflow { seq = 1L; result = success };
+         Resolve_child_workflow { seq = 2L; result = success } ])
+
+(** A failed child releases only sibling completion waits. Deliver the
+    remaining resolutions in both orders to prove each still gates closure. *)
+let test_child_failure_preserves_independent_waits () =
+  let open Activation in
+  let failure =
+    Temporal_base.Error.make ~category:`Child_workflow ~message:"child failed" ()
+  in
+  let failed = Resolve_child_workflow { seq = 1L; result = Error failure } in
+  let requested = Resolve_child_workflow { seq = 3L; result = Ok (payload "done") } in
+  let activity = Resolve_activity { seq = 4L; result = Ok (payload "done") } in
+  let policy = Temporal.Workflow.Propagate_until_child_failure in
+  List.iter
+    (fun (first, last) ->
+      let run = cancel_siblings ~mixed:true policy in
+      expect "child failure retains independent waits" [] (Execution.activate run [ failed ]);
+      expect "one independent wait remains" [] (Execution.activate run [ first ]);
+      expect "remaining sibling no longer delays closure" [ Cancel_workflow_execution ]
+        (Execution.activate run [ last ]))
+    [ (requested, activity); (activity, requested) ];
+  (* A failure from the request-only child must not release completion waits. *)
+  let run = cancel_siblings ~mixed:true policy in
+  expect "request-only failure retains both siblings" []
+    (Execution.activate run [ Resolve_child_workflow { seq = 3L; result = Error failure } ]);
+  expect "completion waits survive the activity" [] (Execution.activate run [ activity ]);
+  expect "completion failure finally releases sibling" [ Cancel_workflow_execution ]
+    (Execution.activate run [ failed ])
 
 (** A mixed run exercises ordering across the two operation tables. Neither
     abandoned operations nor local work participates in the wait. A successful
@@ -2792,6 +2904,9 @@ let () =
   test_cancellation_policy_setter ();
   test_propagate_activity ();
   test_propagate_waiting_child ();
+  test_propagate_until_child_failure ();
+  test_cancel_during_group_start ();
+  test_child_failure_preserves_independent_waits ();
   test_propagate_mixed_operations ~replaying:false;
   test_propagate_mixed_operations ~replaying:true;
   test_propagate_after_handle_cancel ();

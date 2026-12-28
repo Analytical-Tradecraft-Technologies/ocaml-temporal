@@ -75,6 +75,12 @@ type cancellation_policy =
   | Propagate
       (** Request cancellation of outstanding remote activities and children
           in schedule order before closing the run as cancelled. *)
+  | Propagate_until_child_failure
+      (** Like [Propagate], but group all child completion waits. The first
+          error in this group, including cancellation, releases the whole
+          group. If any group member is still waiting to start when requests
+          are issued, skip the group wait. Activity waits and child request
+          acknowledgements remain independent. *)
 
 (** Selects the policy for this execution. Call this in workflow code before
     starting work. The last selection before cancellation applies to all
@@ -94,7 +100,7 @@ type cancellation_policy =
     Workflow fibers do not resume during this wait. Incoming signals are
     ignored, updates are rejected and queries remain available. Timers and
     local activities receive no explicit cancellation command from this
-    policy. Neither policy runs user compensation code. Changing the policy
+    policy. No policy runs user compensation code. Changing the policy
     can change recorded commands, so use a replay-safe rollout such as
     {!patched} for existing histories.
 

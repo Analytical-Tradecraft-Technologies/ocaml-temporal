@@ -65,7 +65,7 @@ let output definition = definition.output
 let implementation definition = definition.implementation
 
 (** Per-run response to a cancellation request from Temporal. *)
-type cancellation_policy = Immediate | Propagate
+type cancellation_policy = Immediate | Propagate | Propagate_until_child_failure
 
 (** Only the running workflow may change the policy. A query or validator
     must never change which cancellation commands will reach history. *)
@@ -78,7 +78,8 @@ let set_cancellation_policy policy =
       Context.set_cancellation_policy context
         (match policy with
         | Immediate -> Context.Immediate
-        | Propagate -> Context.Propagate);
+        | Propagate -> Context.Propagate
+        | Propagate_until_child_failure -> Context.Propagate_until_child_failure);
       Ok ()
   | _ ->
       Error

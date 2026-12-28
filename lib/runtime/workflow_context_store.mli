@@ -104,14 +104,14 @@ val query_read_owner_matches : int -> bool
 val in_owner_turn : t -> bool
 
 (** Response to a workflow cancellation job, local to this execution. *)
-type cancellation_policy = Immediate | Propagate
+type cancellation_policy = Immediate | Propagate | Propagate_until_child_failure
 
 (** Sets the run policy from a writable workflow turn. Defaults to [Immediate]. *)
 val set_cancellation_policy : t -> cancellation_policy -> unit
 
 (** Returns whether the current activation should process resolutions and
     queries without running any workflow fibers. Recognizes a new cancellation
-    only under [Propagate], and preserves a cancellation already in progress. *)
+    under either propagation policy and preserves a cancellation already in progress. *)
 val prepare_cancellation : t -> Activation.job list -> bool
 
 (** After the job pass, sends pending cancellations once in schedule order.

@@ -590,7 +590,7 @@ let _workflow_implementation :
 
 (** Both cancellation policies must be available to an installed consumer. *)
 let _workflow_cancellation_policies : T.Workflow.cancellation_policy list =
-  [ T.Workflow.Immediate; T.Workflow.Propagate ]
+  [ T.Workflow.Immediate; T.Workflow.Propagate; T.Workflow.Propagate_until_child_failure ]
 
 (** Installing a policy reports misuse via the public error type. *)
 let _workflow_set_cancellation_policy :
