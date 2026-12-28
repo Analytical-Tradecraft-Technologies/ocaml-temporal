@@ -859,8 +859,12 @@ let protocol_failure path (error : Temporal_base.Error.t) =
 let filtered_failure error received =
   let* safe = protocol_failure "$.command.failure" error in
   let rec rebuild (failure : Protocol.failure) =
+    (* If the chain ends here, keep the replacement message on this
+       wrapper without introducing an application cause. *)
     let wrapper message info =
-      { safe with Protocol.message; info; cause = Option.map rebuild failure.cause }
+      match failure.cause with
+      | None -> { safe with Protocol.info }
+      | Some cause -> { safe with Protocol.message; info; cause = Some (rebuild cause) }
     in
     match failure.info with
     | Protocol.Activity activity ->

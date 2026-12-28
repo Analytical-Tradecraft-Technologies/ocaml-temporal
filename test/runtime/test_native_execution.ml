@@ -786,6 +786,21 @@ let test_forward_failure_chain () =
       cause = Some sanitized_activity; info = child.info }
   in
   if filtered <> sanitized_child then failwith "unexpected filtered wrapper or cause";
+  (* A wrapper can itself be the last failure. Only that last wrapper
+     should carry the caller's diagnostic, with no invented cause. *)
+  let filtered_child =
+    parent ~failure:{ child with cause = None }
+      (Temporal.Error.forward_filtered ~message:"offline")
+  in
+  if filtered_child <> { sanitized_child with message = "offline"; cause = None }
+  then failwith "filter lost the diagnostic on a child without a cause";
+  let filtered_nested =
+    parent ~failure:{ child with cause = Some { activity with cause = None } }
+      (Temporal.Error.forward_filtered ~message:"offline")
+  in
+  let leaf = { sanitized_activity with message = "offline"; cause = None } in
+  if filtered_nested <> { sanitized_child with cause = Some leaf }
+  then failwith "filter lost the diagnostic on an activity without a cause";
   (match parent (Temporal.Error.forward_filtered ~message:"offline") with
   | { cause = Some { cause = Some
         { info = Protocol.Application { type_name = "child_workflow"; details = []; _ };
