@@ -271,6 +271,32 @@ the run still closes as cancelled. A child start acknowledgement alone
 does not release either wait. `Temporal.Testing` reports the child's outcome
 for both wait policies because it has no separate request acknowledgement.
 
+Use `Workflow.Propagate_until_child_failure filter` only when all children with
+`Wait_cancellation_completed` belong to one group. The runtime requests
+cancellation in the same order as `Propagate`. A successful child releases
+only its own wait. The first child error in the group, including cancellation,
+releases all remaining group waits. Cancellation closes the parent as
+cancelled. Any other first error passes through
+`filter` once and fails the parent with its result. Use the same pure
+function as for normal child errors. It runs read-only and must neither
+suspend nor schedule work. For example, pass
+`Error.forward_filtered ~message:"child failed"` to retain wrapper and
+retry metadata while dropping upstream diagnostics.
+Activity waits and child request acknowledgements still have to settle.
+If the filter raises, the workflow task fails immediately. The task failure
+omits the exception text because it may contain upstream diagnostics.
+
+Group membership is determined on entry to the activation that requests
+cancellation. A child failure in the same activation counts even when
+it precedes the cancellation job. If any member still lacks a start
+acknowledgement on entry, the runtime skips the group wait entirely, even
+if that acknowledgement arrives in this activation. The runtime sends
+requests only for outstanding operations after processing the jobs.
+
+Choose `Propagate` if every child must finish cleanup,
+since early parent closure can terminate a sibling under its parent-close
+policy. Update exhaustive matches on `cancellation_policy` for the new case.
+
 The setter emits no command, but propagation changes the commands emitted
 on cancellation. Use a [patch](workflow-patching.md) when adopting it for
 workflows that must replay histories recorded under the old behavior.

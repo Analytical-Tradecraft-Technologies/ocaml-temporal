@@ -261,6 +261,9 @@ and bridge, read the [documentation guide](../README.md) first.
   state with handles and scopes prevents duplicate commands. The runtime
   keeps processing resolutions without running workflow fibers until every
   required wait settles, then emits `Cancel_workflow_execution` last.
+  Grouped completion waits are released together on the first member error
+  or skipped if a member has no start acknowledgement. Releasing a wait
+  leaves each operation registered for validation of late resolutions.
 - A terminated child resolves its pending future with a typed child-workflow
   error, including the termination cause and identity in its diagnostic. The
   parent can recover and schedule further work without rejecting its activation

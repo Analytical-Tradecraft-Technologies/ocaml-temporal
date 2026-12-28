@@ -22,6 +22,14 @@ lets a workflow keep activity and child retry semantics with caller-selected
 diagnostics. Native translation tests check nested causes and payload
 ownership. Simulation tests check retry counts and heartbeat removal.
 
+## 2026-12-28 Grouped child cancellation
+
+[Grouped completion waits](reference/durable-operation-policies.md#workflow-cancellation)
+let a parent close after one child reports cancellation while another is
+still running. Activation tests cover pending starts, staggered failures,
+successful completions, independent waits and the existing wait-for-all
+behavior. The default is still immediate cancellation.
+
 ## 2026-12-28 Workflow cancellation propagation
 
 [`Workflow.set_cancellation_policy Workflow.Propagate`](reference/durable-operation-policies.md#workflow-cancellation)

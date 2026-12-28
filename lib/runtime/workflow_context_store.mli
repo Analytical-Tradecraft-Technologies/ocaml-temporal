@@ -104,19 +104,22 @@ val query_read_owner_matches : int -> bool
 val in_owner_turn : t -> bool
 
 (** Response to a workflow cancellation job, local to this execution. *)
-type cancellation_policy = Immediate | Propagate
+type cancellation_policy =
+  | Immediate
+  | Propagate
+  | Propagate_until_child_failure of (Temporal_base.Error.t -> Temporal_base.Error.t)
 
 (** Sets the run policy from a writable workflow turn. Defaults to [Immediate]. *)
 val set_cancellation_policy : t -> cancellation_policy -> unit
 
 (** Returns whether the current activation should process resolutions and
     queries without running any workflow fibers. Recognizes a new cancellation
-    only under [Propagate], and preserves a cancellation already in progress. *)
+    under either propagation policy and preserves a cancellation already in progress. *)
 val prepare_cancellation : t -> Activation.job list -> bool
 
 (** After the job pass, sends pending cancellations once in schedule order.
-    Returns [true] when no operation requires another resolution from Core. *)
-val cancellation_complete : t -> bool
+    Returns [None] while waiting, then cancellation or a grouped failure. *)
+val cancellation_outcome : t -> (unit, Temporal_base.Error.t) result option
 
 (** Allocates a key for execution-local workflow state. The key itself may be
     retained by a workflow definition and its registered interaction handlers;
@@ -535,8 +538,10 @@ val resolve_local_activity_backoff :
   (unit, Temporal_base.Error.t) result
 
 (** Completes and removes the pending child workflow with this private
-    correlation sequence. During cancellation propagation this only releases
-    the wait. Unknown and repeated numbers are bridge defects, as
+    correlation sequence. Cancellation propagation settles the wait without
+    resuming the workflow. If the group failure filter raises, returns a
+    defect so the caller fails the task immediately.
+    Unknown and repeated numbers are bridge defects, as
     is a terminal result before the start acknowledgment, except for a
     [`Cancelled] error after the workflow requested cancellation: Core resolves
     a [Try_cancel] or [Abandon] child cancelled between start initiation and
