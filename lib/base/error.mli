@@ -62,9 +62,13 @@ val make :
     retain only owned, immutable data, never a live activation or execution. *)
 type received_failure = ..
 
-(** [with_failure failure error] records the failure underlying an activity
-    or child resolution. It does not select the failure for forwarding. *)
-val with_failure : received_failure -> t -> t
+(** Attach the failure underlying an activity or child resolution without
+    selecting it for forwarding. Set [direct_application_failure] only for
+    a matching operation wrapper around a single application leaf. *)
+val with_failure : ?direct_application_failure:bool -> received_failure -> t -> t
+
+(** True when the view still describes that direct application failure. *)
+val is_direct_application_failure : t -> bool
 
 (** Selects a received failure for terminal workflow failure, idempotently.
     Errors made locally are unchanged. *)

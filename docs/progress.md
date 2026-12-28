@@ -15,6 +15,16 @@ implementation when a later entry documents that work as complete. The
 records the current tested source, named assertions and successful CI job for
 the Temporal acceptance controllers.
 
+## 2026-12-28 Direct application failures
+
+[`Error.is_direct_application_failure`](reference/workflow-failures.md#recognizing-a-direct-application-failure)
+lets a workflow check whether a failed operation reported a single
+application cause before decoding its details. Native translation tests
+cover missing, mismatched and nested wrappers and nested application
+failures. Simulator tests distinguish a child's own failure from a
+forwarded activity failure. The installed consumer builds and runs in
+native and bytecode modes.
+
 ## 2026-12-28 Filtered workflow failures
 
 [Filtered forwarding](reference/workflow-failures.md#forwarding-a-failure)

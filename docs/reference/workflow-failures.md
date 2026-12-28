@@ -97,6 +97,25 @@ Python heartbeat through `Error.last_heartbeat_details`. The Python and
 OCaml clients both decode the timeout kind and heartbeat payloads that the
 workflow includes in a new `PricingTimedOut` application failure.
 
+## Recognizing a direct application failure
+
+`(Error.view error).details` combines payloads from every application and
+cancellation layer. A child that forwards an activity failure can expose
+the same application type and origin as a child that fails directly.
+Before decoding details with the operation's codec, check
+`Error.is_direct_application_failure error` and the expected type.
+
+The predicate requires exactly one wrapper matching the failed activity
+or child workflow, followed by one application failure with no further
+cause. It describes the chain received by this workflow. A child may
+have created a fresh application failure with details copied from another
+error. The same rule applies in `Temporal.Testing`.
+
+`Error.make` and `Error.forward_filtered` produce local diagnostics and
+return false under this check. `Error.forward` leaves the current result
+unchanged. When the parent receives the forwarded failure, the additional
+child wrapper makes the check false.
+
 ## Forwarding a failure
 
 By default, returning `Error error` from a workflow after an activity or
