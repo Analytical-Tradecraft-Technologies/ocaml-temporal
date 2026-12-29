@@ -769,6 +769,11 @@ let test_forward_failure_chain () =
   check_direct "direct child" { child with cause = Some application } (Some application.message);
   check_direct "empty message" { child with cause = Some { application with message = "" } }
     (Some "");
+  (* The diagnostic may abbreviate a long remote message. The accessor must
+     preserve its full contents, including whitespace and embedded NULs. *)
+  let message = "  coût\n" ^ String.make 8192 'x' ^ "\000end  " in
+  check_direct "verbatim message" { child with cause = Some { application with message } }
+    (Some message);
   check_direct "forwarded activity" child None;
   check_direct "missing cause" { child with cause = None } None;
   check_direct "missing wrapper" application None;
