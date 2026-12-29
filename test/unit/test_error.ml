@@ -56,6 +56,9 @@ let () =
   in
   assert (not (Temporal.Error.is_direct_application_failure local));
   assert (not (Temporal.Error.is_direct_application_failure (Temporal.Error.forward local)));
+  assert (Temporal.Error.direct_application_message local = None);
+  assert (Temporal.Error.direct_application_message (Temporal.Error.forward local) = None);
+  assert (Temporal.Error.direct_application_message typed = None);
   assert (Temporal.Error.error_type error = None);
   assert (view.error_type = None);
   assert (

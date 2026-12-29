@@ -205,6 +205,15 @@ val origin : t -> origin option
     child wrapper and gets false. *)
 val is_direct_application_failure : t -> bool
 
+(** [direct_application_message error] is [Some message] exactly when
+    {!is_direct_application_failure} holds. [message] is the application
+    cause's message field as received, including a possible empty string.
+    It excludes the wrapper diagnostic, stack trace and source. Encoded
+    attributes are not decoded. Treat this text as untrusted and potentially
+    sensitive. Prefer the application type and typed details for branching.
+    {!forward_filtered} clears access to the original message. *)
+val direct_application_message : t -> string option
+
 (** Returns [Some t] exactly when {!val-origin} is [Some (`Timeout t)]. *)
 val timeout_type : t -> timeout_type option
 

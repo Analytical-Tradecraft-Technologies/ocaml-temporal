@@ -63,9 +63,12 @@ val make :
 type received_failure = ..
 
 (** Attach the failure underlying an activity or child resolution without
-    selecting it for forwarding. Set [direct_application_failure] only for
-    a matching operation wrapper around a single application leaf. *)
-val with_failure : ?direct_application_failure:bool -> received_failure -> t -> t
+    selecting it for forwarding. Supply the leaf's [direct_application_message]
+    only for a matching operation wrapper around a single application leaf. *)
+val with_failure : ?direct_application_message:string -> received_failure -> t -> t
+
+(** The application leaf's own message, before diagnostic formatting. *)
+val direct_application_message : t -> string option
 
 (** True when the view still describes that direct application failure. *)
 val is_direct_application_failure : t -> bool

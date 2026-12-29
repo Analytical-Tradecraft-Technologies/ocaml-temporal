@@ -15,6 +15,15 @@ implementation when a later entry documents that work as complete. The
 records the current tested source, named assertions and successful CI job for
 the Temporal acceptance controllers.
 
+## 2026-12-29 Direct application messages
+
+[`Error.direct_application_message`](reference/workflow-failures.md#recognizing-a-direct-application-failure)
+returns the original application message for a direct activity or child
+workflow failure. Callers can match a documented message without parsing
+the wrapper diagnostic. Native translation and simulator tests cover
+empty messages, nested causes and forwarding. The installed consumer
+checks the public signature.
+
 ## 2026-12-28 Direct application failures
 
 [`Error.is_direct_application_failure`](reference/workflow-failures.md#recognizing-a-direct-application-failure)

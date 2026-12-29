@@ -221,7 +221,9 @@ let test_forwarded_child_timeout () =
             ~start_to_close_timeout:(minutes 1L)
             ~retry_policy:(retry_policy ~initial_ms:1_000L ~maximum_attempts:1 ())
             slow ()
-          |> Result.map_error map_error)
+          |> Result.map_error (fun error ->
+                 assert (T.Error.direct_application_message error = None);
+                 map_error error))
     in
     let parent =
       probe "timeout_parent" (fun () -> T.Child_workflow.execute ~id:"child" child ())
@@ -273,7 +275,9 @@ let test_forwarded_child_retry () =
           (* The application type is identical in all three modes. Only a
              child that emits a fresh failure reports it directly. *)
           (match result with
-          | Error error when T.Error.is_direct_application_failure error <> direct ->
+          | Error error
+            when T.Error.is_direct_application_failure error <> direct
+                 || Option.is_some (T.Error.direct_application_message error) <> direct ->
               failwith "unexpected child application failure shape"
           | _ -> ());
           result)
@@ -308,12 +312,47 @@ let test_application_origin () =
             failing ()
         with
         | Error error when T.Error.origin error = Some `Application
-                           && T.Error.is_direct_application_failure error -> Ok "application"
+                           && T.Error.is_direct_application_failure error ->
+            (* Local forwarding preserves the original message. Filtering must
+               hide it even if the caller selects forwarding again. *)
+            let forwarded = T.Error.forward error in
+            let filtered = T.Error.forward_filtered ~message:"offline" forwarded in
+            assert (T.Error.direct_application_message error = Some "transient");
+            assert (T.Error.direct_application_message forwarded = Some "transient");
+            assert (T.Error.direct_application_message filtered = None);
+            assert (T.Error.direct_application_message (T.Error.forward filtered) = None);
+            Ok "application"
         | Error error -> Error error
         | Ok value -> Ok value)
   in
   let report, _ = run_probe ~activities:[ T.Testing.activity failing ] workflow in
   expect "application origin" "ok application" report
+
+(** A child can supply an empty message or text resembling an SDK prefix.
+    The direct message preserves both even when the diagnostic adds context. *)
+let test_direct_child_message () =
+  let child =
+    T.Workflow.define ~name:"message_child" ~input:T.Codec.string
+      ~output:T.Codec.string (fun message ->
+        Error (T.Error.make ~category:`Workflow ~message ()))
+  in
+  let parent =
+    probe "message_parent" (fun () ->
+        (* Keep the two executions distinct and compare against the child's
+           own input, without relying on the simulated wrapper's wording. *)
+        let check id message =
+          match T.Child_workflow.execute ~id child message with
+          | Error error when T.Error.direct_application_message error = Some message ->
+              Ok ()
+          | Error error -> Error error
+          | Ok _ -> failwith "child unexpectedly succeeded"
+        in
+        let* () = check "empty" "" in
+        let* () = check "prefix" "activity charge failed: declined" in
+        Ok "preserved")
+  in
+  let report, _ = run_probe ~children:[ T.Testing.workflow child ] ~activities:[] parent in
+  expect "child application messages" "ok preserved" report
 
 (** A running attempt is cancelled at once under [Try_cancel], before its
     duration elapses. *)
@@ -474,6 +513,7 @@ let () =
   test_forwarded_child_timeout ();
   test_forwarded_child_retry ();
   test_application_origin ();
+  test_direct_child_message ();
   test_cancel_running_attempt ();
   test_wait_cancellation_completed ();
   test_mock_durations ();

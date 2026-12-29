@@ -710,10 +710,20 @@ let test_forward_failure_chain () =
   let fetch =
     Temporal.Activity.remote ~name:"fetch" ~input:Temporal.Codec.unit ~output:Temporal.Codec.unit
   in
+  (* The application message excludes wrapper text and the remote stack
+     trace. An empty message still identifies a direct application cause. *)
+  let check_message label expected error =
+    if Temporal.Error.is_direct_application_failure error <> Option.is_some expected then
+      failwith ("unexpected direct application failure classification: " ^ label);
+    if Temporal.Error.direct_application_message error <> expected then
+      failwith ("unexpected direct application message: " ^ label)
+  in
+  check_message "local application origin" None
+    (Temporal.Error.make ~category:`Activity ~origin:`Application
+       ~message:application.message ());
   let forwarded =
     propagated_failure (fun error ->
-        if not (Temporal.Error.is_direct_application_failure error) then
-          failwith "activity did not report its application failure directly";
+        check_message "direct activity" (Some application.message) error;
         Temporal.Error.forward error)
       ~invoke:(fun () -> Temporal.Activity.execute ~activity_id:"fetch-1" fetch ())
       ~resolve:(function
@@ -749,24 +759,27 @@ let test_forward_failure_chain () =
   let check_direct label failure expected =
     ignore (parent ~failure (fun error ->
         (* Selecting the original for forwarding leaves the current view intact. *)
-        let check value =
-          if Temporal.Error.is_direct_application_failure value <> expected then
-            failwith ("unexpected direct application failure classification: " ^ label)
-        in
-        check error;
-        check (Temporal.Error.forward error);
+        check_message label expected error;
+        check_message label expected (Temporal.Error.forward error);
         let filtered = Temporal.Error.forward_filtered ~message:"offline" error in
-        if Temporal.Error.is_direct_application_failure filtered then
-          failwith "replacement diagnostics treated as received details";
+        check_message ("filtered " ^ label) None filtered;
+        check_message ("forwarded filtered " ^ label) None (Temporal.Error.forward filtered);
         error))
   in
-  check_direct "direct child" { child with cause = Some application } true;
-  check_direct "forwarded activity" child false;
-  check_direct "missing cause" { child with cause = None } false;
-  check_direct "missing wrapper" application false;
-  check_direct "wrong operation" activity false;
+  check_direct "direct child" { child with cause = Some application } (Some application.message);
+  check_direct "empty message" { child with cause = Some { application with message = "" } }
+    (Some "");
+  (* The diagnostic may abbreviate a long remote message. The accessor must
+     preserve its full contents, including whitespace and embedded NULs. *)
+  let message = "  coût\n" ^ String.make 8192 'x' ^ "\000end  " in
+  check_direct "verbatim message" { child with cause = Some { application with message } }
+    (Some message);
+  check_direct "forwarded activity" child None;
+  check_direct "missing cause" { child with cause = None } None;
+  check_direct "missing wrapper" application None;
+  check_direct "wrong operation" activity None;
   let nested = { application with cause = Some application } in
-  check_direct "nested application" { child with cause = Some nested } false;
+  check_direct "nested application" { child with cause = Some nested } None;
   let preserved =
     parent (fun error ->
         (* Application code owns this view, including its mutable detail bytes. *)
@@ -835,7 +848,7 @@ let test_forward_failure_chain () =
   (* A layer without failure info must not replace the retryable leaf
      with the outer activity's exhausted retry state. *)
   let absent = { activity with info = Protocol.Absent } in
-  check_direct "missing failure info" { child with cause = Some absent } false;
+  check_direct "missing failure info" { child with cause = Some absent } None;
   let failure = { child with cause = Some { activity with cause = Some absent } } in
   (match parent ~failure (Temporal.Error.forward_filtered ~message:"offline") with
   | { cause = Some { cause = Some
@@ -852,7 +865,7 @@ let test_forward_failure_chain () =
         { scheduled_event_id = 7L; endpoint = "warehouse"; service = "stock";
           operation = "count"; operation_id = ""; operation_token = "private" } }
   in
-  check_direct "timeout" { child with cause = Some timeout } false;
+  check_direct "timeout" { child with cause = Some timeout } None;
   let failure = { child with cause = Some nexus } in
   let filtered_timeout =
     parent ~failure (fun error ->

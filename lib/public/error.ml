@@ -76,6 +76,9 @@ let origin = Temporal_base.Error.origin
 (** Check the received shape before decoding the view's combined details. *)
 let is_direct_application_failure = Temporal_base.Error.is_direct_application_failure
 
+(** Expose the leaf message only for the same direct operation failures. *)
+let direct_application_message = Temporal_base.Error.direct_application_message
+
 let timeout_type = Temporal_base.Error.timeout_type
 
 (** Returns detached heartbeat payloads, separate from application details. *)

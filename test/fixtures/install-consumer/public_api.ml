@@ -479,6 +479,11 @@ let _error_forward : T.Error.t -> T.Error.t = T.Error.forward
 let _error_origin : T.Error.t -> T.Error.origin option = T.Error.origin
 let _error_is_direct_application_failure : T.Error.t -> bool =
   T.Error.is_direct_application_failure
+
+(** Installed clients can inspect the message without unwrapping a private failure. *)
+let _error_direct_application_message : T.Error.t -> string option =
+  T.Error.direct_application_message
+
 let _error_timeout_type : T.Error.t -> T.Error.timeout_type option =
   T.Error.timeout_type
 let _error_last_heartbeat_details : T.Error.t -> T.Payload.t list =

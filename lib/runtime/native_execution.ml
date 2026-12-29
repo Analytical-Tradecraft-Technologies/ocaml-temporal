@@ -353,16 +353,17 @@ let runtime_error_of_failure path ~category (failure : Protocol.failure) =
   | `Activity | `Child_workflow ->
       (* The origin skips wrappers and the view combines details from every
          cause. Check the operation and both layers on the original chain. *)
-      let direct_application_failure =
+      let direct_application_message =
         match category, failure.info, failure.cause with
         | (`Activity, Protocol.Activity _,
-           Some { info = Protocol.Application _; cause = None; _ })
+           Some { info = Protocol.Application _; cause = None; message; _ })
         | (`Child_workflow, Protocol.Child_workflow _,
-           Some { info = Protocol.Application _; cause = None; _ }) -> true
-        | _ -> false
+           Some { info = Protocol.Application _; cause = None; message; _ }) ->
+            Some message
+        | _ -> None
       in
       let snapshot = Native_failure (copy_failure failure) in
-      Ok (Temporal_base.Error.with_failure ~direct_application_failure snapshot error)
+      Ok (Temporal_base.Error.with_failure ?direct_application_message snapshot error)
   | _ -> Ok error
 
 (** Converts a protocol activity result while preserving the distinction between
