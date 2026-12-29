@@ -116,6 +116,14 @@ return false under this check. `Error.forward` leaves the current result
 unchanged. When the parent receives the forwarded failure, the additional
 child wrapper makes the check false.
 
+`Error.direct_application_message error` returns the application cause's
+own message when the check succeeds. An empty message gives `Some ""`.
+All other cases give `None`. This lets a workflow recognize fixed text
+without parsing a formatted diagnostic or a simulator prefix. The SDK
+reads the message field as received and does not decode encoded attributes.
+Treat the text as untrusted. Check the type and details first, and use a
+locally defined public message if a caller needs a filtered explanation.
+
 ## Forwarding a failure
 
 By default, returning `Error error` from a workflow after an activity or

@@ -395,10 +395,13 @@ let forwards_wrapper error =
 let wrap ?origin ?last_heartbeat_details ?(direct_application_failure = false)
     ~category ~error_type ~non_retryable ~prefix cause =
   let view = Error.view cause in
+  let direct_application_message =
+    if direct_application_failure then Some view.message else None
+  in
   Error.make ~non_retryable ?error_type ~details:view.details ?origin
     ?last_heartbeat_details ~category
     ~message:(prefix ^ view.message) ()
-  |> Error.with_failure ~direct_application_failure Simulated_wrapper
+  |> Error.with_failure ?direct_application_message Simulated_wrapper
 
 (** Mirrors the failure a parent receives from a failed child. By default
     the worker emits a fresh application or cancellation failure (#1215).
