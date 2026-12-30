@@ -418,20 +418,22 @@ let runtime_child_workflow_start_result path result =
       let* () = validate_identifier (path ^ ".run_id") run_id in
       Ok (Ok run_id)
   | Protocol.Child_start_failed { workflow_id; workflow_type; cause } ->
-      let cause =
-        match cause with
-        | Protocol.Child_start_unspecified -> "unspecified"
-        | Child_start_workflow_already_exists -> "workflow_already_exists"
+      (* Preserve the diagnostic for both causes. Only the explicit Core
+         cause identifies an ID conflict, regardless of the ID or type text. *)
+      let message cause =
+        Printf.sprintf "child workflow start failed: id=%s type=%s cause=%s"
+          workflow_id workflow_type cause
       in
-      Ok
-        (Error
-           (Temporal_base.Error.make ~non_retryable:true
-              ~category:`Child_workflow
-              ~message:
-                (Printf.sprintf
-                   "child workflow start failed: id=%s type=%s cause=%s"
-                   workflow_id workflow_type cause)
-              ()))
+      let error =
+        match cause with
+        | Protocol.Child_start_unspecified ->
+            Temporal_base.Error.make ~non_retryable:true
+              ~category:`Child_workflow ~message:(message "unspecified") ()
+        | Child_start_workflow_already_exists ->
+            Temporal_base.Error.child_workflow_already_started
+              ~message:(message "workflow_already_exists")
+      in
+      Ok (Error error)
   | Protocol.Child_start_cancelled failure ->
       let* error =
         runtime_error_of_failure (path ^ ".failure") ~category:`Cancelled
@@ -1338,7 +1340,20 @@ let command_to_protocol command =
         match Temporal_base.Error.forwarded_failure error with
         | Some (Native_failure failure, `Original) -> Ok (copy_failure failure)
         | Some (Native_failure failure, `Filtered) -> filtered_failure error failure
-        | None | Some _ -> protocol_failure "$.command.failure" error
+        | None | Some _ -> (
+            match Temporal_base.Error.untyped_child_start_message error with
+            | None -> protocol_failure "$.command.failure" error
+            | Some message ->
+                Ok
+                  Protocol.
+                    {
+                      message = bounded_protocol_message message;
+                      source = "ocaml-temporal";
+                      stack_trace = "";
+                      encoded_attributes = None;
+                      cause = None;
+                      info = Absent;
+                    })
       in
       Ok (Protocol.Fail_workflow { failure })
   | Activation.Continue_as_new { workflow_type; input; memo; options } ->

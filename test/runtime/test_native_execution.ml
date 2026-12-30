@@ -680,6 +680,44 @@ let propagated_failure ~invoke ~resolve map_error =
       failure
   | _ -> failwith "expected one terminal failure in the submitted completion"
 
+(** Check the submitted workflow failure, since only the terminal command
+    honors the parent's choice to omit application failure information. *)
+let test_untyped_child_start_conflict () =
+  let child =
+    Temporal.Workflow.remote ~name:"lookup" ~input:Temporal.Codec.unit
+      ~output:Temporal.Codec.unit
+  in
+  (* Resolve the actual start command without a subsequent child result. *)
+  let reject cause map_error =
+    propagated_failure map_error
+      ~invoke:(fun () -> Temporal.Child_workflow.execute ~id:"child-1" child ())
+      ~resolve:(function
+        | [ Protocol.Start_child_workflow { seq; workflow_id; workflow_type; _ } ] ->
+            [ Protocol.Resolve_child_workflow_start
+                { seq; result = Protocol.Child_start_failed
+                    { workflow_id; workflow_type; cause } } ]
+        | _ -> failwith "expected one child start")
+  in
+  (* Ordinary rejections keep their original diagnostic and retry policy. *)
+  let expect_application cause (failure : Protocol.failure) =
+    let expected =
+      "child workflow start failed: id=child-1 type=lookup cause=" ^ cause
+    in
+    match failure.info with
+    | Protocol.Application
+        { type_name = "child_workflow"; non_retryable = true; details = []; _ }
+      when String.equal failure.message expected -> ()
+    | _ -> failwith ("unexpected child rejection failure for " ^ cause)
+  in
+  let conflict = Protocol.Child_start_workflow_already_exists in
+  let opt_in = Temporal.Error.untyped_child_start_conflict ~message:"already running" in
+  expect_application "workflow_already_exists" (reject conflict Fun.id);
+  expect_application "unspecified" (reject Protocol.Child_start_unspecified opt_in);
+  match reject conflict opt_in with
+  | { message = "already running"; info = Protocol.Absent; cause = None;
+      encoded_attributes = None; stack_trace = ""; _ } -> ()
+  | _ -> failwith "opted-in child start conflict retained failure information"
+
 (** Pass an activity's failure through its workflow, then through the parent.
     The wrappers have distinct retry states and the leaf is retryable even
     though the activity has exhausted its attempts. Structural equality checks
@@ -2530,6 +2568,7 @@ let () =
   test_activity_failure_details_are_preserved ();
   test_child_failure_application_type ();
   test_workflow_failure_application_type ();
+  test_untyped_child_start_conflict ();
   test_forward_failure_chain ();
   test_child_resolution_translation ();
   test_local_activity_backoff_translation ();

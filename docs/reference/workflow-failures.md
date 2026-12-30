@@ -124,6 +124,34 @@ reads the message field as received and does not decode encoded attributes.
 Treat the text as untrusted. Check the type and details first, and use a
 locally defined public message if a caller needs a filtered explanation.
 
+## Duplicate child starts
+
+Use `Error.is_child_workflow_already_started` to distinguish a rejected
+start from a failed child execution. A running workflow can own the ID,
+or the requested reuse policy can exclude a closed run. The predicate
+recognizes the rejection on both the start and result futures. It cannot
+identify a conflict by inspecting a message or a failure received from
+another workflow.
+
+Returning the rejection normally produces a non-retryable application
+failure of type `child_workflow`. If a caller expects an untyped failure
+for this specific rejection, choose a short public message.
+
+```ocaml
+let submit_order ~id child input =
+  Temporal.Child_workflow.execute ~id child input
+  |> Result.map_error
+       (Temporal.Error.untyped_child_start_conflict
+          ~message:"Order workflow already started")
+```
+
+All other errors pass through unchanged. At workflow completion the
+replacement emits a failure with no failure info, cause or details.
+A retry policy can now retry the workflow even if it excludes the
+application type `child_workflow`. Bound the attempts if the same ID
+could still be in use. This operation neither attaches to the existing
+workflow nor cancels it.
+
 ## Forwarding a failure
 
 By default, returning `Error error` from a workflow after an activity or

@@ -73,6 +73,14 @@ let message = Temporal_base.Error.message
 let error_type = Temporal_base.Error.error_type
 let origin = Temporal_base.Error.origin
 
+(** Preserve the start cause across the public boundary without exposing
+    the runtime's error representation. *)
+let is_child_workflow_already_started =
+  Temporal_base.Error.is_child_workflow_already_started
+
+(** Explicit opt-in for workflow callers expecting an untyped rejection. *)
+let untyped_child_start_conflict = Temporal_base.Error.untyped_child_start_conflict
+
 (** Check the received shape before decoding the view's combined details. *)
 let is_direct_application_failure = Temporal_base.Error.is_direct_application_failure
 
