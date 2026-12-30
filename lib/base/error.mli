@@ -58,6 +58,19 @@ val make :
   unit ->
   t
 
+(** Construct the non-retryable child start rejection for a workflow ID
+    conflict. Only use this for the explicit already-exists cause. *)
+val child_workflow_already_started : message:string -> t
+
+(** Recognize the local rejection before a new failure wraps it. *)
+val is_child_workflow_already_started : t -> bool
+
+(** Replace a genuine child ID conflict for untyped workflow completion. *)
+val untyped_child_start_conflict : message:string -> t -> t
+
+(** Message selected by [untyped_child_start_conflict], if any. *)
+val untyped_child_start_message : t -> string option
+
 (** Opaque failure snapshots defined by the runtime. Constructors must
     retain only owned, immutable data, never a live activation or execution. *)
 type received_failure = ..

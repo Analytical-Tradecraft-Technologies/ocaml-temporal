@@ -280,6 +280,8 @@ let expect_already_started label ~run_id result =
   let error = expect_error label `Workflow result in
   expect (label ^ " type") (Some "WorkflowExecutionAlreadyStarted")
     (T.Error.error_type error);
+  expect (label ^ " is not a child start") false
+    (T.Error.is_child_workflow_already_started error);
   match T.Client.already_started error with
   | Some execution ->
       expect_string (label ^ " workflow") "order" execution.workflow_id;
@@ -348,19 +350,97 @@ let reusing_parent =
       with
       | Ok _ -> Ok (first ^ "; reused")
       | Error error ->
-          Ok
-            (Printf.sprintf "%s; %s %s" first (T.Error.kind error)
-               (if contains ~needle:"workflow_already_exists" (T.Error.message error)
-                then "already exists"
-                else "other")))
+          expect "child ID conflict" true
+            (T.Error.is_child_workflow_already_started error);
+          let view = T.Error.view error in
+          (* A matching diagnostic alone cannot establish a start conflict. *)
+          let lookalike =
+            T.Error.make ~category:view.category ~message:view.message
+              ~non_retryable:view.non_retryable ?error_type:view.error_type ()
+          in
+          expect "local child error" false
+            (T.Error.is_child_workflow_already_started lookalike);
+          expect "local rejection unchanged" view
+            (T.Error.view
+               (T.Error.untyped_child_start_conflict ~message:"public" lookalike));
+          expect_contains "child start cause" ~needle:"workflow_already_exists"
+            view.message;
+          Ok (Printf.sprintf "%s; %s" first (T.Error.kind error)))
 
 (** A child start applies its own reuse policy to the closed child. *)
 let test_child_reuse_policy () =
   with_environment
     ~workflows:[ T.Testing.workflow reusing_parent; T.Testing.workflow quick_child ]
     ~activities:[] (fun environment ->
-      expect_string "second child refused" "child done; child_workflow already exists"
+      expect_string "second child refused" "child done; child_workflow"
         (ok "parent" (T.Testing.execute environment reusing_parent ())))
+
+(** The default child start rejection stops workflow retries. Opting into a
+    failure without failure info removes the application type, so even a
+    policy excluding [child_workflow] allows the next attempt. *)
+let test_untyped_child_start_conflict () =
+  let message = "order already submitted" in
+  (* Retry the same rejected start on each run, changing only the error. *)
+  let submit =
+    T.Workflow.define ~name:"submit" ~input:T.Codec.bool ~output:T.Codec.string
+      (fun untyped ->
+        let result =
+          T.Child_workflow.execute ~id_reuse_policy:`Reject_duplicate ~id:"order"
+            quick_child ()
+        in
+        if untyped then
+          Result.map_error (T.Error.untyped_child_start_conflict ~message) result
+        else result)
+  in
+  (* A separate parent sees the workflow failure through a child wrapper. *)
+  let observe =
+    T.Workflow.define ~name:"observe" ~input:T.Codec.unit ~output:T.Codec.string
+      (fun () -> T.Child_workflow.execute ~id:"submit" submit true)
+  in
+  let retry_policy =
+    ok "policy"
+      (T.Retry_policy.make ~initial_interval:(seconds 1L) ~maximum_attempts:2
+         ~non_retryable_error_types:[ "child_workflow" ] ())
+  in
+  with_environment
+    ~workflows:
+      [
+        T.Testing.workflow quick_child;
+        T.Testing.workflow submit;
+        T.Testing.workflow observe;
+      ]
+    ~activities:[] (fun environment ->
+      ignore
+        (ok "reserve ID" (T.Testing.execute ~id:"order" environment quick_child ()));
+      let start = now_ms environment in
+      let original =
+        expect_error "default rejection" `Child_workflow
+          (T.Testing.execute ~retry_policy environment submit false)
+      in
+      expect "default stops retries" true (T.Error.view original).non_retryable;
+      expect "no backoff" start (now_ms environment);
+      let error =
+        expect_error "untyped rejection" `Child_workflow
+          (T.Testing.execute ~retry_policy environment submit true)
+      in
+      expect "one retry" 1_000L (Int64.sub (now_ms environment) start);
+      expect_string "replacement message" message (T.Error.message error);
+      expect "retryable rejection" false (T.Error.view error).non_retryable;
+      expect "no application type" None (T.Error.error_type error);
+      let nested =
+        expect_error "nested rejection" `Child_workflow
+          (T.Testing.execute environment observe ())
+      in
+      expect "absent failure info" (Some `Other) (T.Error.origin nested);
+      expect "no nested type" None (T.Error.error_type nested);
+      expect "no direct application" None
+        (T.Error.direct_application_message nested);
+      expect "no local conflict" false
+        (T.Error.is_child_workflow_already_started nested);
+      expect "nested rejection unchanged" (T.Error.view nested)
+        (T.Error.view
+           (T.Error.untyped_child_start_conflict ~message:"different" nested));
+      expect_contains "nested diagnostic" ~needle:message (T.Error.message nested))
 
 (* --- Asynchronous activities ------------------------------------------- *)
 
@@ -583,6 +663,7 @@ let () =
   test_start_metadata ();
   test_id_policies ();
   test_child_reuse_policy ();
+  test_untyped_child_start_conflict ();
   test_async_completion ();
   test_async_cancellation ();
   test_async_local ();

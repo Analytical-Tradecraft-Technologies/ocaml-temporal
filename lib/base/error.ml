@@ -41,6 +41,7 @@ type received_failure = ..
     an error with [make], even from a received view, starts fresh. *)
 type forwarding =
   | Local
+  | Child_workflow_already_started of [ `Default | `Untyped ]
   | Received of received_failure
   | Forward of received_failure * [ `Original | `Filtered ]
 
@@ -113,6 +114,33 @@ let make ?(non_retryable = false) ?error_type ?(details = []) ?origin
     forwarding = Local;
   }
 
+(** A rejected start has no execution failure to forward. Keep the specific
+    rejection local while preserving the usual child error on the wire. *)
+let child_workflow_already_started ~message =
+  let error = make ~category:`Child_workflow ~non_retryable:true ~message () in
+  { error with forwarding = Child_workflow_already_started `Default }
+
+(** Only the start resolution establishes the cause. The same diagnostic
+    in an application error or a subsequent child failure is insufficient. *)
+let is_child_workflow_already_started error =
+  match error.forwarding with
+  | Child_workflow_already_started _ -> true
+  | Local | Received _ | Forward _ -> false
+
+(** A start rejection has no received failure. Construct a new diagnostic
+    for the caller, discarding the ID and the local non-retryable flag. *)
+let untyped_child_start_conflict ~message error =
+  if is_child_workflow_already_started error then
+    let safe = make ~category:`Child_workflow ~message () in
+    { safe with forwarding = Child_workflow_already_started `Untyped }
+  else error
+
+(** Only workflow completion converts this marker to absent failure info. *)
+let untyped_child_start_message error =
+  match error.forwarding with
+  | Child_workflow_already_started `Untyped -> Some error.fields.message
+  | _ -> None
+
 (** Record the shape alongside the snapshot. Neither a local error with
     the same origin nor a filtered replacement proves where its details
     came from. A parent must opt in again to forward the new wrapper. *)
@@ -129,7 +157,7 @@ let is_direct_application_failure error = Option.is_some error.direct_applicatio
 let forward error =
   match error.forwarding with
   | Received failure -> { error with forwarding = Forward (failure, `Original) }
-  | Local | Forward _ -> error
+  | Local | Child_workflow_already_started _ | Forward _ -> error
 
 (** Converts a category to the lowercase name used in logs and metrics. *)
 let kind error =
@@ -151,7 +179,7 @@ let kind error =
     Calling [forward] later cannot undo filtering. *)
 let forward_filtered ?error_type ?(details = []) ~message error =
   match error.forwarding with
-  | Local -> error
+  | Local | Child_workflow_already_started _ -> error
   | Received failure | Forward (failure, _) ->
       let error_type, details =
         match error.origin with
@@ -170,7 +198,7 @@ let forward_filtered ?error_type ?(details = []) ~message error =
 let forwarded_failure error =
   match error.forwarding with
   | Forward (failure, mode) -> Some (failure, mode)
-  | Local | Received _ -> None
+  | Local | Child_workflow_already_started _ | Received _ -> None
 
 (** Returns a detached public view. Detail bytes stay mutable for application
     decoders, so copy them before crossing the abstract error boundary rather

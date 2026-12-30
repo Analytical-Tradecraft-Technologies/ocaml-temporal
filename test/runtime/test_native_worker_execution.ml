@@ -2575,7 +2575,8 @@ let test_duplicate_child_terminal_while_parent_pending () =
     resume the workflow exactly once before the parent completion is submitted.
     Keeping these checks inside the workflow also exercises the real native
     execution translation rather than only testing a standalone resolver. *)
-let child_start_rejection_workflow ~child ~expected_message ~continuations () =
+let child_start_rejection_workflow ~child ~expected_message ~already_started
+    ~continuations () =
   let pending =
     Temporal.Child_workflow.start ~id:"child-start-rejection" child ()
   in
@@ -2587,15 +2588,26 @@ let child_start_rejection_workflow ~child ~expected_message ~continuations () =
   | Error error ->
       incr continuations;
       let view = Temporal.Error.view error in
+      (* Copying the public fields must not reproduce the start cause, even
+         when the diagnostic is identical to the one received from Core. *)
+      let local =
+        Temporal.Error.make ~category:view.category ~message:view.message
+          ~non_retryable:view.non_retryable ?error_type:view.error_type
+          ~details:view.details ?origin:(Temporal.Error.origin error) ()
+      in
       let error_matches =
         view.category = `Child_workflow
         && view.non_retryable
         && String.equal view.message expected_message
+        && Temporal.Error.is_child_workflow_already_started error = already_started
+        && not (Temporal.Error.is_child_workflow_already_started local)
       in
       let future_matches =
         match Temporal.Future.peek pending with
         | Some (Error peek_error) ->
             String.equal (Temporal.Error.message peek_error) expected_message
+            && Temporal.Error.is_child_workflow_already_started peek_error
+               = already_started
         | Some (Ok ()) -> false
         | None -> false
       in
@@ -2626,8 +2638,9 @@ let test_child_start_rejection_case ~label ~cause ~expected_cause () =
   let workflow =
     Temporal.Workflow.define ~name:workflow_name ~input:Temporal.Codec.unit
       ~output:Temporal.Codec.unit (fun () ->
-        child_start_rejection_workflow ~child ~expected_message ~continuations
-          ())
+        child_start_rejection_workflow ~child ~expected_message
+          ~already_started:(cause = Protocol.Child_start_workflow_already_exists)
+          ~continuations ())
   in
   let run_id = "run-child-start-rejection-" ^ label in
   let supervisor = fake_supervisor () in
@@ -2763,6 +2776,7 @@ let test_child_terminal_failure () =
             let error_matches =
               view.category = `Child_workflow
               && view.non_retryable
+              && not (Temporal.Error.is_child_workflow_already_started error)
               && String.equal view.message
                    "child workflow failed source=temporal-core child_workflow namespace=temporal-sdk-test id=child-terminal-failure run_id=child-run type=native_worker_child_terminal_failure_target initiated_event_id=1 started_event_id=2 retry_state=non_retryable_failure | child application failure source=child-worker application type=child_failure non_retryable=true details=1"
             in

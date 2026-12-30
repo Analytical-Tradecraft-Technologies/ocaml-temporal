@@ -192,6 +192,32 @@ val error_type : t -> string option
     for testing such branches). *)
 val origin : t -> origin option
 
+(** [is_child_workflow_already_started error] is true when Temporal rejects
+    a child start because the workflow ID already exists. The ID may belong
+    to a running workflow or a closed run that the requested ID reuse
+    policy excludes. Both [Child_workflow.started] and [Child_workflow.future]
+    report this rejection.
+
+    The cause is local to the workflow that tried to start the child.
+    {!forward} and {!forward_filtered} leave the rejection unchanged.
+    Errors rebuilt with {!make}, client start errors and failures received
+    from another workflow return false. *)
+val is_child_workflow_already_started : t -> bool
+
+(** [untyped_child_start_conflict ~message error] replaces a rejected
+    duplicate child start with a retryable error bearing [message].
+    Other errors pass through unchanged. The conflict remains recognizable
+    by {!is_child_workflow_already_started} until the workflow boundary.
+
+    Returning the replacement as the workflow's terminal error emits a
+    Temporal failure with no failure info, cause or details. Use this to
+    interoperate with callers that expect an untyped start conflict.
+    A workflow retry policy may retry this failure even if it excludes
+    the application type [child_workflow]. Without this call the usual
+    non-retryable application failure and diagnostic are preserved.
+    Supply a public message safe to record in workflow history. *)
+val untyped_child_start_conflict : message:string -> t -> t
+
 (** [is_direct_application_failure error] is true when a workflow receives
     an activity or child workflow failure whose matching operation wrapper
     has a single application cause with no further cause. Check this before

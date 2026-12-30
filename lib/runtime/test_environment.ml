@@ -369,15 +369,19 @@ let native_dispatch_failure_type = "ocaml_temporal_native_activity"
 (** The simulator has no wire failure or history event IDs. Its error
     already holds the observable facts. A marker distinguishes a resolved
     operation from a locally constructed error of the same category. *)
-type Error.received_failure += Simulated_wrapper
+type Error.received_failure += Simulated_wrapper | Simulated_untyped_wrapper
 
-(** Only the workflow failing with a forwarded wrapper changes how the
-    server interprets its error. An activity still emits an application
-    failure even if its callback returned a forwarded error. *)
-let forwards_wrapper error =
+(** Only a terminal workflow failure honors forwarding and the explicit
+    untyped child start message. Track the absent leaf across wrappers
+    independently of the public origin, which callers may also set. *)
+let workflow_failure error =
   match Error.forwarded_failure error with
-  | Some (Simulated_wrapper, _) -> true
-  | None | Some _ -> false
+  | Some (Simulated_wrapper, _) -> `Forwarded
+  | Some (Simulated_untyped_wrapper, `Original) -> `Untyped
+  | Some (Simulated_untyped_wrapper, `Filtered) -> `Filtered_untyped
+  | None | Some _ ->
+      if Option.is_some (Error.untyped_child_start_message error) then `Untyped
+      else `Local
 
 (** Wraps [cause] as the activity or child-workflow failure a workflow
     observes, mirroring the native worker's translation of Core's wrapper
@@ -392,7 +396,8 @@ let forwards_wrapper error =
     records, both kept apart from [details] (#1143). Only a fresh
     application failure is direct. Forwarding adds another wrapper even
     when the origin and application type stay the same. *)
-let wrap ?origin ?last_heartbeat_details ?(direct_application_failure = false)
+let wrap ?(failure = Simulated_wrapper) ?origin ?last_heartbeat_details
+    ?(direct_application_failure = false)
     ~category ~error_type ~non_retryable ~prefix cause =
   let view = Error.view cause in
   let direct_application_message =
@@ -401,7 +406,7 @@ let wrap ?origin ?last_heartbeat_details ?(direct_application_failure = false)
   Error.make ~non_retryable ?error_type ~details:view.details ?origin
     ?last_heartbeat_details ~category
     ~message:(prefix ^ view.message) ()
-  |> Error.with_failure ?direct_application_message Simulated_wrapper
+  |> Error.with_failure ?direct_application_message failure
 
 (** Mirrors the failure a parent receives from a failed child. By default
     the worker emits a fresh application or cancellation failure (#1215).
@@ -412,14 +417,23 @@ let child_failure ~prefix ~retries_exhausted error =
   let view = Error.view error in
   let non_retryable = retries_exhausted || view.non_retryable in
   let child = wrap ~category:`Child_workflow ~non_retryable ~prefix in
-  if forwards_wrapper error then
-    child ?origin:(Error.origin error) ~error_type:view.error_type
-      ~last_heartbeat_details:(Error.last_heartbeat_details error) error
-  else if view.category = `Cancelled then
-    child ~origin:`Cancelled ~error_type:None error
-  else
-    child ~origin:`Application ~direct_application_failure:true
-      ~error_type:(Some (Error.application_failure_type error)) error
+  match workflow_failure error with
+  | `Untyped ->
+      child ~failure:Simulated_untyped_wrapper ~origin:`Other ~error_type:None
+        error
+  | `Filtered_untyped ->
+      (* Native filtering replaces an absent leaf with an application
+         failure inside the retained wrapper, so it is never direct. *)
+      child ~origin:`Application
+        ~error_type:(Some (Error.application_failure_type error)) error
+  | `Forwarded ->
+      child ?origin:(Error.origin error) ~error_type:view.error_type
+        ~last_heartbeat_details:(Error.last_heartbeat_details error) error
+  | `Local when view.category = `Cancelled ->
+      child ~origin:`Cancelled ~error_type:None error
+  | `Local ->
+      child ~origin:`Application ~direct_application_failure:true
+        ~error_type:(Some (Error.application_failure_type error)) error
 
 (** The error a workflow observes for a cancelled operation or run. Its
     origin is [`Cancelled], as the native worker classifies a received
@@ -972,8 +986,8 @@ let float_of_bits bits =
     the engine never routes its own cancellations through this function.
     [application] says the outer failure is an application failure. Only
     then do its non-retryable flag and the policy's type list apply. A
-    timeout or forwarded activity or child wrapper has neither, even when
-    the inner operation exhausted its own retries. *)
+    failure with no failure info, a timeout or a forwarded wrapper has
+    neither, even when the inner operation exhausted its own retries. *)
 let retry_delay ~application environment policy ~attempt error =
   if application && (Error.view error).non_retryable then None
   else
@@ -1104,7 +1118,7 @@ let finish environment run closure outcome =
         close_chain environment chain outcome
     | Run_failed, Error error, (Some _ as policy) -> (
         match
-          retry_delay ~application:(not (forwards_wrapper error)) environment
+          retry_delay ~application:(workflow_failure error = `Local) environment
             policy ~attempt:run.attempt error
         with
         | Some delay_ms -> retry_run environment run ~delay_ms
@@ -1707,27 +1721,26 @@ let reuse_refused (policy : Activation.child_workflow_id_reuse_policy option)
 let start_child environment run ~seq ~id ~name ~input ~parent_close_policy
     ~retry_policy ~task_queue ~execution_timeout ~run_timeout ~task_timeout
     ~id_reuse_policy ~memo ~search_attributes =
-  let start_failed cause =
+  (* Keep the native diagnostic even for a simulated registration or
+     decoding failure. Its text cannot establish an ID conflict. *)
+  let message cause =
+    Printf.sprintf "child workflow start failed: id=%s type=%s cause=%s" id name
+      cause
+  in
+  (* A rejected start resolves the pending child without a terminal job. *)
+  let start_failed error =
     push_job environment run
-      (Activation.Resolve_child_workflow_start
-         {
-           seq;
-           result =
-             Error
-               (Error.make ~non_retryable:true ~category:`Child_workflow
-                  ~message:
-                    (Printf.sprintf
-                       "child workflow start failed: id=%s type=%s cause=%s" id
-                       name cause)
-                  ());
-         })
+      (Activation.Resolve_child_workflow_start { seq; result = Error error })
   in
   let conflicting =
     match Hashtbl.find_opt environment.chains id with
     | Some chain -> Option.is_none chain.outcome || reuse_refused id_reuse_policy chain
     | None -> false
   in
-  if conflicting then start_failed "workflow_already_exists"
+  if conflicting then
+    start_failed
+      (Error.child_workflow_already_started
+         ~message:(message "workflow_already_exists"))
   else
     match
       Result.bind (workflow_input_of_arguments input) (fun input ->
@@ -1736,7 +1749,10 @@ let start_child environment run ~seq ~id ~name ~input ~parent_close_policy
             ~workflow_type:name ~input ~parent:(Some (run, seq))
             ~parent_close_policy)
     with
-    | Error error -> start_failed (Error.message error)
+    | Error error ->
+        start_failed
+          (Error.make ~non_retryable:true ~category:`Child_workflow
+             ~message:(message (Error.message error)) ())
     | Ok chain ->
         Hashtbl.replace run.children seq chain;
         push_job environment run

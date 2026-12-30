@@ -15,6 +15,14 @@ implementation when a later entry documents that work as complete. The
 records the current tested source, named assertions and successful CI job for
 the Temporal acceptance controllers.
 
+## 2026-12-30 Duplicate child starts
+
+Workflows can [recognize a duplicate child start](reference/workflow-failures.md#duplicate-child-starts)
+and opt into a retryable untyped failure with a public message. Native
+execution tests check both futures and the terminal failure command.
+Simulator tests cover retry counts and forwarding through another workflow.
+The default rejection stays non-retryable.
+
 ## 2026-12-29 Direct application messages
 
 [`Error.direct_application_message`](reference/workflow-failures.md#recognizing-a-direct-application-failure)

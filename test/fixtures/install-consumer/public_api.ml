@@ -484,6 +484,12 @@ let _error_is_direct_application_failure : T.Error.t -> bool =
 let _error_direct_application_message : T.Error.t -> string option =
   T.Error.direct_application_message
 
+(** Consumers can recognize a duplicate start and choose a public failure. *)
+let _error_already_started : T.Error.t -> bool = T.Error.is_child_workflow_already_started
+
+let _error_untyped_conflict : message:string -> T.Error.t -> T.Error.t =
+  T.Error.untyped_child_start_conflict
+
 let _error_timeout_type : T.Error.t -> T.Error.timeout_type option =
   T.Error.timeout_type
 let _error_last_heartbeat_details : T.Error.t -> T.Payload.t list =
